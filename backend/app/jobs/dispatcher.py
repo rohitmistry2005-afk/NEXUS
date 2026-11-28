@@ -85,11 +85,16 @@ def create_default_registry(
     *,
     db: DatabaseManager | None = None,
     settings: Settings | None = None,
+    worker_manager: WorkerManager | None = None,
 ) -> JobHandlerRegistry:
     registry = JobHandlerRegistry()
     registry.register(DiagnosticJobHandler())
     if db is not None and settings is not None:
-        registry.register(DocumentIngestionJobHandler(db=db, settings=settings))
+        registry.register(
+            DocumentIngestionJobHandler(
+                db=db, settings=settings, worker_manager=worker_manager
+            )
+        )
     return registry
 
 

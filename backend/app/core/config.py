@@ -105,6 +105,12 @@ class Settings(BaseSettings):
     max_chunks_per_source: int = Field(default=10000, ge=1, le=100000)
     chunk_target_tokens: int = Field(default=200, ge=32, le=1000)
     chunk_overlap_tokens: int = Field(default=30, ge=0, le=200)
+    use_process_isolation_for_parsing: bool = False
+    expected_tokenizer_id: str = "sentence-transformers/all-MiniLM-L6-v2"
+    expected_tokenizer_revision: str = "c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+    expected_tokenizer_sha256: str = (
+        "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+    )
     docx_max_entries: int = Field(default=2000, ge=10, le=20000)
     docx_max_uncompressed_bytes: int = Field(default=100 * 1024 * 1024, ge=1024 * 1024)
     docx_max_entry_bytes: int = Field(default=25 * 1024 * 1024, ge=1024 * 1024)

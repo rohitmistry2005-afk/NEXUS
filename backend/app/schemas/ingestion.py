@@ -19,6 +19,8 @@ class UploadSourceResponse(BaseModel):
     status: str
     storage_verified: bool
     source_origin: str
+    content_generation: int = 0
+    chunking_config_hash: str | None = None
     page_count: int | None = None
     ingestion_job_id: UUID | None = None
     warnings: list[str] = Field(default_factory=list)
@@ -40,6 +42,8 @@ class SourceProcessingResponse(BaseModel):
     status: str
     storage_verified: bool
     source_origin: str
+    content_generation: int = 0
+    chunking_config_hash: str | None = None
     page_count: int | None = None
     content_unit_count: int = 0
     chunk_count: int = 0

@@ -17,7 +17,7 @@ from backend.app.core.exceptions import (
 )
 from backend.app.core.resource_guard import ResourceGuard
 from backend.app.core.storage_manager import StorageManager
-from backend.app.core.worker_manager import WorkerExecutionContext
+from backend.app.core.worker_manager import WorkerExecutionContext, WorkerManager
 from backend.app.database.models.chunk import Chunk, ChunkContentUnit
 from backend.app.database.models.content_unit import ContentUnit
 from backend.app.database.models.ingestion_job import IngestionJob
@@ -26,7 +26,18 @@ from backend.app.database.repositories.content_repository import ContentReposito
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.chunking import TokenAwareChunker
-from backend.app.ingestion.contracts import SourceStatus, validate_source_transition
+from backend.app.ingestion.contracts import (
+    ExtractedContentUnit,
+    ExtractionResult,
+    SourceStatus,
+    validate_source_transition,
+)
+from backend.app.ingestion.lifecycle import (
+    LifecycleEventType,
+    LifecycleService,
+    compute_chunking_config_hash,
+    deterministic_chunk_id,
+)
 from backend.app.ingestion.processor_registry import (
     ProcessorRegistry,
     create_default_processor_registry,
@@ -34,7 +45,7 @@ from backend.app.ingestion.processor_registry import (
 from backend.app.ingestion.processors.base import ProcessorContext
 from backend.app.ingestion.tokenizer_manager import TokenizerManager
 
-PROCESSING_VERSION = "phase3-v1.0"
+PROCESSING_VERSION = "phase3.1-v1.1"
 
 
 def _compute_file_sha256(path: Path, buf_size: int = 262144) -> str:
@@ -48,8 +59,51 @@ def _compute_file_sha256(path: Path, buf_size: int = 262144) -> str:
     return h.hexdigest()
 
 
+def _isolated_extract_document(
+    *,
+    source_id: str,
+    file_path_str: str,
+    file_ext: str,
+    settings_dict: dict[str, Any],
+) -> dict[str, Any]:
+    """Spawn-safe top-level extraction entrypoint without SQLAlchemy or FastAPI handles."""
+    cfg = Settings(**settings_dict)
+    registry = create_default_processor_registry()
+    processor = registry.get_by_extension(file_ext)
+    ctx = ProcessorContext(settings=cfg, cancellation_check=lambda: None)
+    res = processor.extract(source_id=source_id, file_path=Path(file_path_str), ctx=ctx)
+    return {
+        "document_type": res.document_type,
+        "document_metadata": res.document_metadata,
+        "page_count": res.page_count,
+        "ocr_required": res.ocr_required,
+        "ocr_pages": res.ocr_pages,
+        "extraction_completeness": res.extraction_completeness,
+        "warnings": res.warnings,
+        "stats": res.stats,
+        "units": [
+            {
+                "unit_type": u.unit_type,
+                "sequence_index": u.sequence_index,
+                "raw_text": u.raw_text,
+                "normalized_text": u.normalized_text,
+                "page_number": u.page_number,
+                "paragraph_index": u.paragraph_index,
+                "line_start": u.line_start,
+                "line_end": u.line_end,
+                "heading_path": u.heading_path,
+                "bounding_box": u.bounding_box,
+                "metadata": u.metadata,
+                "extraction_status": u.extraction_status,
+                "processor_version": u.processor_version,
+            }
+            for u in res.units
+        ],
+    }
+
+
 class DocumentIngestionJobHandler:
-    """Executes end-to-end document extraction, normalization, chunking, and persistence."""
+    """Executes document extraction, normalization, versioned chunking, and persistence."""
 
     job_type = "document_ingestion"
     is_heavy = True
@@ -60,19 +114,23 @@ class DocumentIngestionJobHandler:
         *,
         db: DatabaseManager,
         settings: Settings,
+        worker_manager: WorkerManager | None = None,
         processor_registry: ProcessorRegistry | None = None,
         tokenizer_manager: TokenizerManager | None = None,
         source_repo: SourceRepository | None = None,
         content_repo: ContentRepository | None = None,
         chunk_repo: ChunkRepository | None = None,
+        lifecycle_service: LifecycleService | None = None,
     ) -> None:
         self._db = db
         self._settings = settings
+        self._worker_manager = worker_manager
         self._processors = processor_registry or create_default_processor_registry()
         self._tokenizer = tokenizer_manager or TokenizerManager(settings, allow_fallback=False)
         self._source_repo = source_repo or SourceRepository()
         self._content_repo = content_repo or ContentRepository()
         self._chunk_repo = chunk_repo or ChunkRepository()
+        self._lifecycle = lifecycle_service or LifecycleService()
 
     def timeout_seconds(self, settings: Settings) -> int:
         return min(
@@ -82,8 +140,10 @@ class DocumentIngestionJobHandler:
 
     def estimate_peak_storage_bytes(self, payload: dict[str, Any]) -> int:
         declared_size = int(payload.get("file_size_bytes", 0) or 0)
-        # Estimate extracted text + SQLite WAL overhead conservatively (bounded >= 1 MiB)
-        return max(1024 * 1024, min(declared_size * 3, 50 * 1024 * 1024))
+        reprocess = bool(payload.get("reprocess", False))
+        expanded = max(4 * 1024 * 1024, declared_size * 12)
+        capped = min(expanded, self._settings.max_extracted_text_bytes * 2)
+        return capped * 2 if reprocess else capped
 
     def execute(
         self,
@@ -95,13 +155,17 @@ class DocumentIngestionJobHandler:
         if not job.source_id:
             raise ValidationError("document_ingestion job requires a source_id.")
         source_id = job.source_id
+        payload = job.payload_json or {}
+        previous_status = payload.get("previous_source_status")
+        reprocess = bool(payload.get("reprocess", False))
+        expanded_reservation_id = f"job:{job.id}:expanded"
+
         storage_manager.register_active_job(job.id)
         last_reported_pct = -1
 
         def _report_pct(pct: int) -> None:
             nonlocal last_reported_pct
             bounded = max(0, min(99, int(pct)))
-            # Throttle progress writes to avoid excessive SQLite commits
             if bounded - last_reported_pct >= 5 or bounded in (10, 55, 80, 95):
                 last_reported_pct = bounded
                 ctx.report_progress(bounded)
@@ -121,6 +185,16 @@ class DocumentIngestionJobHandler:
                     raise SourceIntegrityError(
                         "Metadata-only sources cannot be ingested without a verified upload."
                     )
+
+                if previous_status is None:
+                    previous_status = (
+                        SourceStatus.READY.value
+                        if source.content_generation >= 1 and source.chunk_count > 0
+                        else source.status
+                    )
+                target_generation = int(
+                    payload.get("target_generation") or (source.content_generation + 1)
+                )
 
                 current_status = SourceStatus(source.status)
                 if current_status != SourceStatus.PROCESSING:
@@ -148,26 +222,78 @@ class DocumentIngestionJobHandler:
                     "Physical source file failed SHA-256 or byte-size integrity verification."
                 )
 
+            # Verify tokenizer checksum & manifest compatibility before heavy work
+            self._tokenizer.ensure_loaded()
+            tok_manifest = self._tokenizer.get_manifest()
+            tok_checksum = tok_manifest.actual_checksum if tok_manifest else "fallback"
+
             _report_pct(15)
             ctx.heartbeat()
 
             # Stage 2: Extract & normalize structured ContentUnits
-            processor = self._processors.get_by_extension(file_ext)
+            if (
+                self._settings.use_process_isolation_for_parsing
+                and self._worker_manager is not None
+            ):
+                raw_dict = self._worker_manager.run_isolated_process(
+                    job_id=f"{job.id}-extract",
+                    fn=_isolated_extract_document,
+                    kwargs={
+                        "source_id": source_id,
+                        "file_path_str": str(file_path),
+                        "file_ext": file_ext,
+                        "settings_dict": {
+                            "project_root": str(self._settings.project_root),
+                            "max_pdf_pages": self._settings.max_pdf_pages,
+                            "max_extracted_text_bytes": self._settings.max_extracted_text_bytes,
+                            "max_content_units_per_source": (
+                                self._settings.max_content_units_per_source
+                            ),
+                        },
+                    },
+                    timeout_seconds=self.timeout_seconds(self._settings),
+                    is_heavy=False,  # Heavy slot already owned by parent ingestion job
+                )
+                extraction = ExtractionResult(
+                    source_id=source_id,
+                    document_type=raw_dict["document_type"],
+                    document_metadata=raw_dict["document_metadata"],
+                    units=[ExtractedContentUnit(**u) for u in raw_dict["units"]],
+                    page_count=raw_dict["page_count"],
+                    ocr_required=raw_dict["ocr_required"],
+                    ocr_pages=raw_dict["ocr_pages"],
+                    extraction_completeness=raw_dict["extraction_completeness"],
+                    warnings=raw_dict["warnings"],
+                    stats=raw_dict["stats"],
+                )
+            else:
+                processor = self._processors.get_by_extension(file_ext)
 
-            def _proc_progress(done: int, total: int) -> None:
-                pct = 15 + int((done / max(1, total)) * 40)
-                _report_pct(pct)
+                def _proc_progress(done: int, total: int) -> None:
+                    pct = 15 + int((done / max(1, total)) * 40)
+                    _report_pct(pct)
 
-            proc_ctx = ProcessorContext(
-                settings=self._settings,
-                cancellation_check=ctx.heartbeat,
-                progress_callback=_proc_progress,
+                proc_ctx = ProcessorContext(
+                    settings=self._settings,
+                    cancellation_check=ctx.heartbeat,
+                    progress_callback=_proc_progress,
+                )
+                extraction = processor.extract(
+                    source_id=source_id,
+                    file_path=file_path,
+                    ctx=proc_ctx,
+                )
+
+            # Incremental storage reservation expansion based on actual extracted bytes
+            actual_extracted_bytes = sum(
+                len(u.raw_text.encode("utf-8")) + len(u.normalized_text.encode("utf-8"))
+                for u in extraction.units
             )
-            extraction = processor.extract(
-                source_id=source_id,
-                file_path=file_path,
-                ctx=proc_ctx,
-            )
+            initial_est = self.estimate_peak_storage_bytes(payload)
+            if actual_extracted_bytes * 2 > initial_est:
+                extra_needed = (actual_extracted_bytes * 2) - initial_est
+                storage_manager.reserve_storage(expanded_reservation_id, extra_needed)
+
             _report_pct(60)
             ctx.heartbeat()
 
@@ -177,10 +303,19 @@ class DocumentIngestionJobHandler:
                 extraction.units,
                 cancellation_check=ctx.heartbeat,
             )
+            cfg_hash = compute_chunking_config_hash(
+                target_tokens=self._settings.chunk_target_tokens,
+                overlap_tokens=self._settings.chunk_overlap_tokens,
+                strategy=chunker.strategy_name,
+                chunking_version=chunker.chunking_version,
+                tokenizer_identifier=self._tokenizer.identifier,
+                tokenizer_revision=self._tokenizer.full_revision,
+                tokenizer_checksum=tok_checksum,
+            )
             _report_pct(85)
             ctx.heartbeat()
 
-            # Stage 4: Staged atomic persistence after extraction & chunking succeed
+            # Stage 4: Staged atomic persistence for target_generation
             unit_models = [
                 ContentUnit(
                     source_id=source_id,
@@ -198,6 +333,7 @@ class DocumentIngestionJobHandler:
                     metadata_json=u.metadata,
                     extraction_status=u.extraction_status,
                     processor_version=u.processor_version,
+                    content_generation=target_generation,
                 )
                 for u in extraction.units
             ]
@@ -210,7 +346,14 @@ class DocumentIngestionJobHandler:
                 chunk_models: list[Chunk] = []
                 link_models: list[ChunkContentUnit] = []
                 for cr in chunk_records:
+                    det_chunk_id = deterministic_chunk_id(
+                        source_id=source_id,
+                        content_generation=target_generation,
+                        sequence_index=cr.sequence_index,
+                        content_hash=cr.content_hash,
+                    )
                     chunk_obj = Chunk(
+                        id=det_chunk_id,
                         source_id=source_id,
                         knowledge_base_id=kb_id,
                         primary_content_unit_id=(
@@ -223,6 +366,8 @@ class DocumentIngestionJobHandler:
                         token_count=cr.token_count,
                         tokenizer_identifier=cr.tokenizer_identifier,
                         tokenizer_version=cr.tokenizer_version,
+                        tokenizer_checksum=tok_checksum,
+                        content_generation=target_generation,
                         chunking_strategy=cr.chunking_strategy,
                         chunking_version=cr.chunking_version,
                         normalized_start_offset=cr.normalized_start_offset,
@@ -234,7 +379,6 @@ class DocumentIngestionJobHandler:
                     )
                     chunk_models.append(chunk_obj)
 
-                # Flush chunks first so generated UUIDs are populated for association links
                 self._chunk_repo.replace_for_source(
                     session, source_id=source_id, chunks=chunk_models, links=[]
                 )
@@ -252,7 +396,6 @@ class DocumentIngestionJobHandler:
                 for link in link_models:
                     session.add(link)
 
-                # Determine final source lifecycle status honestly
                 if extraction.extraction_completeness == "OCR_REQUIRED":
                     final_source_status = SourceStatus.OCR_REQUIRED
                 elif extraction.extraction_completeness == "PARTIAL":
@@ -264,7 +407,10 @@ class DocumentIngestionJobHandler:
                 if src_row is not None:
                     validate_source_transition(SourceStatus(src_row.status), final_source_status)
                     now = datetime.now(UTC)
+                    prior_gen = src_row.content_generation
                     src_row.status = final_source_status.value
+                    src_row.content_generation = target_generation
+                    src_row.chunking_config_hash = cfg_hash
                     src_row.page_count = extraction.page_count
                     src_row.content_unit_count = len(unit_models)
                     src_row.chunk_count = len(chunk_models)
@@ -285,10 +431,38 @@ class DocumentIngestionJobHandler:
                             "document_metadata": extraction.document_metadata,
                         }
 
+                    if reprocess or prior_gen >= 1:
+                        self._lifecycle.record_event(
+                            session,
+                            source_id=source_id,
+                            knowledge_base_id=kb_id,
+                            content_generation=target_generation,
+                            event_type=LifecycleEventType.SOURCE_REPROCESSED,
+                            payload={
+                                "previous_generation": prior_gen,
+                                "new_generation": target_generation,
+                                "chunk_count": len(chunk_models),
+                            },
+                        )
+                    self._lifecycle.record_event(
+                        session,
+                        source_id=source_id,
+                        knowledge_base_id=kb_id,
+                        content_generation=target_generation,
+                        event_type=LifecycleEventType.CONTENT_GENERATION_COMMITTED,
+                        payload={
+                            "source_status": final_source_status.value,
+                            "chunk_count": len(chunk_models),
+                            "chunking_config_hash": cfg_hash,
+                        },
+                    )
+
             _report_pct(95)
             return {
                 "source_id": source_id,
                 "source_status": final_source_status.value,
+                "content_generation": target_generation,
+                "chunking_config_hash": cfg_hash,
                 "extraction_completeness": extraction.extraction_completeness,
                 "ocr_required": extraction.ocr_required,
                 "ocr_pages": extraction.ocr_pages,
@@ -300,33 +474,77 @@ class DocumentIngestionJobHandler:
             }
 
         except JobCancellationError:
-            self._safe_mark_source_terminal(
-                source_id, SourceStatus.CANCELLED, "Ingestion cancelled."
+            self._safe_reconcile_source_terminal(
+                source_id=source_id,
+                cancelled=True,
+                previous_status=previous_status,
+                message="Ingestion cancelled.",
             )
             raise
         except Exception as exc:
-            self._safe_mark_source_terminal(
-                source_id, SourceStatus.FAILED, f"{exc.__class__.__name__}: {exc}"
+            self._safe_reconcile_source_terminal(
+                source_id=source_id,
+                cancelled=False,
+                previous_status=previous_status,
+                message=f"{exc.__class__.__name__}: {exc}",
             )
             if isinstance(exc, DocumentProcessingError):
                 raise
             raise
         finally:
+            storage_manager.release_storage(expanded_reservation_id)
             storage_manager.unregister_active_job(job.id)
             storage_manager.invalidate_cache()
 
-    def _safe_mark_source_terminal(
-        self, source_id: str, target_status: SourceStatus, message: str
+    def _safe_reconcile_source_terminal(
+        self,
+        *,
+        source_id: str,
+        cancelled: bool,
+        previous_status: str | None,
+        message: str,
     ) -> None:
         try:
             with self._db.session_scope() as session:
                 src = self._source_repo.get_by_id(session, source_id)
-                if src is not None and src.status in (
+                if src is None or src.status not in (
                     SourceStatus.QUEUED.value,
                     SourceStatus.PROCESSING.value,
                 ):
-                    src.status = target_status.value
+                    return
+
+                has_valid_prior = src.content_generation >= 1 and previous_status in (
+                    SourceStatus.READY.value,
+                    SourceStatus.PARTIALLY_READY.value,
+                )
+                if cancelled and has_valid_prior and previous_status is not None:
+                    # Preserve previously committed valid generation on reprocessing cancel
+                    src.status = previous_status
+                    src.error_message = None
+                elif not cancelled and has_valid_prior and previous_status is not None:
+                    # Preserve previously committed valid content while recording error
+                    src.status = previous_status
+                    src.error_message = (
+                        f"Reprocess failed (prior generation preserved): {message[:1800]}"
+                    )
+                else:
+                    src.status = (
+                        SourceStatus.CANCELLED.value if cancelled else SourceStatus.FAILED.value
+                    )
                     src.error_message = message[:2000]
-                    src.updated_at = datetime.now(UTC)
+                src.updated_at = datetime.now(UTC)
+
+                self._lifecycle.record_event(
+                    session,
+                    source_id=src.id,
+                    knowledge_base_id=src.knowledge_base_id,
+                    content_generation=src.content_generation,
+                    event_type=(
+                        LifecycleEventType.SOURCE_PROCESSING_CANCELLED
+                        if cancelled
+                        else LifecycleEventType.SOURCE_PROCESSING_FAILED
+                    ),
+                    payload={"source_status": src.status, "error": message[:500]},
+                )
         except Exception:
             pass

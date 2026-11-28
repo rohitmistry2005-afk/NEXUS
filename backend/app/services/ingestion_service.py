@@ -1,4 +1,4 @@
-"""Service orchestrating document upload, ingestion queuing, and safe reprocessing."""
+"""Service orchestrating document upload, atomic ingestion queuing, and reprocessing."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import UploadFile
+from sqlalchemy.exc import IntegrityError
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
@@ -27,7 +28,7 @@ from backend.app.jobs.queue import JobStatus, PersistentJobQueue
 
 
 class IngestionService:
-    """Coordinates document uploads, ingestion job creation, and reprocessing."""
+    """Coordinates document uploads, atomic ingestion job creation, and reprocessing."""
 
     def __init__(
         self,
@@ -72,6 +73,13 @@ class IngestionService:
                     return refreshed, job, outcome.warnings
         return outcome.source, job, outcome.warnings
 
+    def estimate_peak_ingestion_bytes(self, *, file_size_bytes: int, reprocess: bool) -> int:
+        """Conservatively estimate extracted text, SQLite/WAL, and generation overhead."""
+        # Compressed PDF/DOCX files can expand significantly during extraction
+        expanded_estimate = max(4 * 1024 * 1024, file_size_bytes * 12)
+        capped = min(expanded_estimate, self._settings.max_extracted_text_bytes * 2)
+        return capped * 2 if reprocess else capped
+
     def queue_ingestion(
         self,
         *,
@@ -79,6 +87,7 @@ class IngestionService:
         priority: int = 5,
         reprocess: bool = False,
     ) -> IngestionJob:
+        # Read-only pre-check to compute resource admission estimate
         with self._db.session_scope() as session:
             source = self._source_repo.get_by_id(session, source_id)
             if source is None:
@@ -91,6 +100,25 @@ class IngestionService:
                     "Metadata-only source cannot be ingested without a verified uploaded file.",
                     details={"source_id": source_id, "status": source.status},
                 )
+            file_size = source.file_size_bytes
+
+        est_peak = self.estimate_peak_ingestion_bytes(
+            file_size_bytes=file_size, reprocess=reprocess
+        )
+        self._guard.admit_job(
+            job_id="pre-ingestion",
+            estimated_peak_storage_bytes=est_peak,
+            is_heavy=True,
+            is_storage_intensive=True,
+            check_concurrency=False,
+            reserve_storage=False,
+        )
+
+        # Single atomic SQLite transaction coordinating active check, source update, & job insert
+        with self._db.session_scope() as session:
+            source = self._source_repo.get_by_id(session, source_id)
+            if source is None:
+                raise EntityNotFoundError(f"Source '{source_id}' not found.")
 
             active_count = self._job_repo.count_active_for_source(session, source_id)
             if active_count > 0:
@@ -115,39 +143,38 @@ class IngestionService:
                     details={"source_id": source_id},
                 )
 
-            kb_id = source.knowledge_base_id
-            file_size = source.file_size_bytes
+            validate_source_transition(current_status, SourceStatus.QUEUED)
+            target_generation = source.content_generation + 1
+            previous_status = source.status
+            previous_generation = source.content_generation
 
-        # Estimate peak storage; reprocessing must accommodate staged replacement
-        est_peak = max(1024 * 1024, min(file_size * (4 if reprocess else 3), 50 * 1024 * 1024))
-        self._guard.admit_job(
-            job_id="pre-ingestion",
-            estimated_peak_storage_bytes=est_peak,
-            is_heavy=True,
-            is_storage_intensive=True,
-            check_concurrency=False,
-            reserve_storage=False,
-        )
-
-        # Transition source to QUEUED and create persistent job
-        with self._db.session_scope() as session:
-            source = self._source_repo.get_by_id(session, source_id)
-            if source is None:
-                raise EntityNotFoundError(f"Source '{source_id}' not found.")
-            validate_source_transition(SourceStatus(source.status), SourceStatus.QUEUED)
             source.status = SourceStatus.QUEUED.value
             source.error_message = None
             source.updated_at = datetime.now(UTC)
 
-        job = self._queue.create_job(
-            knowledge_base_id=kb_id,
-            source_id=source_id,
-            job_type="document_ingestion",
-            priority=priority,
-            payload={"file_size_bytes": file_size, "reprocess": reprocess},
-            max_attempts=self._settings.default_max_job_attempts,
-            initial_status=JobStatus.QUEUED,
-        )
+            try:
+                job = self._job_repo.create(
+                    session,
+                    knowledge_base_id=source.knowledge_base_id,
+                    source_id=source_id,
+                    job_type="document_ingestion",
+                    status=JobStatus.QUEUED.value,
+                    priority=priority,
+                    payload_json={
+                        "file_size_bytes": source.file_size_bytes,
+                        "reprocess": reprocess,
+                        "previous_source_status": previous_status,
+                        "previous_generation": previous_generation,
+                        "target_generation": target_generation,
+                    },
+                    max_attempts=self._settings.default_max_job_attempts,
+                )
+            except IntegrityError as exc:
+                raise ActiveIngestionConflictError(
+                    "An active ingestion job already exists for this source.",
+                    details={"source_id": source_id},
+                ) from exc
+
         self._dispatcher.notify()
         return job
 
@@ -173,6 +200,8 @@ class IngestionService:
                 "status": source.status,
                 "storage_verified": source.storage_verified,
                 "source_origin": source.source_origin,
+                "content_generation": source.content_generation,
+                "chunking_config_hash": source.chunking_config_hash,
                 "page_count": source.page_count,
                 "content_unit_count": source.content_unit_count,
                 "chunk_count": source.chunk_count,
@@ -191,8 +220,6 @@ class IngestionService:
     def validate_reprocess_confirm(self, confirm_replace: bool) -> None:
         if not confirm_replace:
             raise ValidationError("Reprocessing requires confirm_replace=true.")
-        with self._db.session_scope():
-            pass
 
     @staticmethod
     def is_job_active(status: str) -> bool:

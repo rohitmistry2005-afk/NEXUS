@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.database.base import Base
@@ -60,6 +61,10 @@ class Chunk(Base):
     token_count: Mapped[int] = mapped_column(Integer, nullable=False)
     tokenizer_identifier: Mapped[str] = mapped_column(String(128), nullable=False)
     tokenizer_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    tokenizer_checksum: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=sa_text("1")
+    )
     chunking_strategy: Mapped[str] = mapped_column(String(64), nullable=False)
     chunking_version: Mapped[str] = mapped_column(String(32), nullable=False)
     normalized_start_offset: Mapped[int] = mapped_column(Integer, nullable=False)

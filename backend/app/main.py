@@ -79,7 +79,9 @@ def build_container(
     worker_manager = WorkerManager(settings, resource_guard)
     db = DatabaseManager(settings, database_url=database_url)
     job_queue = PersistentJobQueue(db)
-    job_registry = create_default_registry(db=db, settings=settings)
+    job_registry = create_default_registry(
+        db=db, settings=settings, worker_manager=worker_manager
+    )
     job_dispatcher = JobDispatcher(
         queue=job_queue,
         registry=job_registry,
@@ -232,7 +234,11 @@ def create_app(
 
         db_health = container.db.check_health()
         if db_health.get("schema_ready"):
-            recover_interrupted_jobs(container.job_queue)
+            recover_interrupted_jobs(
+                container.job_queue,
+                db=container.db,
+                storage_manager=container.storage_manager,
+            )
         else:
             logger.warning(
                 "Database schema not yet migrated; run alembic upgrade head.",

@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import UploadFile
+from sqlalchemy.exc import IntegrityError
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
     DocumentTooLargeError,
+    DuplicateDocumentError,
     EmptyDocumentError,
     EntityNotFoundError,
     StorageQuotaError,
@@ -185,24 +187,38 @@ class UploadManager:
                     "document_type": report.document_type,
                     "detected_encoding": report.detected_encoding,
                 }
-                source = self._source_repo.create(
-                    session,
-                    source_id=source_id,
-                    knowledge_base_id=knowledge_base_id,
-                    original_filename=safe_display_name,
-                    stored_filename=f"original{ext}",
-                    relative_storage_path=stored_rel_path,
-                    media_type=report.canonical_media_type,
-                    file_extension=report.file_extension,
-                    file_size_bytes=total_bytes,
-                    content_hash=sha256_hex,
-                    status=SourceStatus.UPLOADED.value,
-                    storage_verified=True,
-                    source_origin="UPLOADED",
-                    page_count=report.page_count,
-                    processing_warnings_json=report.warnings or None,
-                    metadata_json=metadata_payload,
-                )
+                try:
+                    source = self._source_repo.create(
+                        session,
+                        source_id=source_id,
+                        knowledge_base_id=knowledge_base_id,
+                        original_filename=safe_display_name,
+                        stored_filename=f"original{ext}",
+                        relative_storage_path=stored_rel_path,
+                        media_type=report.canonical_media_type,
+                        file_extension=report.file_extension,
+                        file_size_bytes=total_bytes,
+                        content_hash=sha256_hex,
+                        status=SourceStatus.UPLOADED.value,
+                        storage_verified=True,
+                        source_origin="UPLOADED",
+                        page_count=report.page_count,
+                        processing_warnings_json=report.warnings or None,
+                        metadata_json=metadata_payload,
+                    )
+                except IntegrityError as exc:
+                    session.rollback()
+                    existing = self._source_repo.get_by_kb_and_hash(
+                        session, knowledge_base_id, sha256_hex
+                    )
+                    raise DuplicateDocumentError(
+                        "An identical document already exists in this knowledge base.",
+                        details={
+                            "knowledge_base_id": knowledge_base_id,
+                            "existing_source_id": existing.id if existing else None,
+                            "content_hash": sha256_hex,
+                        },
+                    ) from exc
                 self._storage.invalidate_cache()
                 return UploadOutcome(source=source, warnings=report.warnings)
 

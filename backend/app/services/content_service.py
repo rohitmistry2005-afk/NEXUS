@@ -141,6 +141,8 @@ class ContentService:
             "token_count": chunk.token_count,
             "tokenizer_identifier": chunk.tokenizer_identifier,
             "tokenizer_version": chunk.tokenizer_version,
+            "tokenizer_checksum": chunk.tokenizer_checksum,
+            "content_generation": chunk.content_generation,
             "chunking_strategy": chunk.chunking_strategy,
             "chunking_version": chunk.chunking_version,
             "normalized_start_offset": chunk.normalized_start_offset,

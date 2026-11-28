@@ -20,6 +20,8 @@ class ChunkResponse(BaseModel):
     token_count: int
     tokenizer_identifier: str
     tokenizer_version: str
+    tokenizer_checksum: str | None = None
+    content_generation: int = 1
     chunking_strategy: str
     chunking_version: str
     normalized_start_offset: int

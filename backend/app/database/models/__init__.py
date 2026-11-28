@@ -4,6 +4,7 @@ from backend.app.database.models.chunk import Chunk, ChunkContentUnit
 from backend.app.database.models.content_unit import ContentUnit
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.models.knowledge_base import KnowledgeBase
+from backend.app.database.models.lifecycle_event import LifecycleEvent
 from backend.app.database.models.source import Source
 
 __all__ = [
@@ -13,4 +14,5 @@ __all__ = [
     "ContentUnit",
     "Chunk",
     "ChunkContentUnit",
+    "LifecycleEvent",
 ]

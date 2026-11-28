@@ -1,17 +1,36 @@
-"""Idempotent startup recovery for interrupted jobs."""
+"""Idempotent startup recovery and lifecycle reconciliation for jobs and sources."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+
 from backend.app.core.logging import get_logger
+from backend.app.core.storage_manager import StorageManager
+from backend.app.database.models.source import Source
+from backend.app.database.repositories.job_repository import JobRepository
+from backend.app.database.session import DatabaseManager
+from backend.app.ingestion.contracts import SourceStatus
+from backend.app.ingestion.lifecycle import LifecycleEventType, LifecycleService
 from backend.app.jobs.queue import PersistentJobQueue
 
 logger = get_logger("job_recovery")
 
 
-def recover_interrupted_jobs(queue: PersistentJobQueue) -> list[str]:
-    """Identify stale RUNNING jobs after restart and transition them safely to INTERRUPTED.
+def recover_interrupted_jobs(
+    queue: PersistentJobQueue,
+    *,
+    db: DatabaseManager | None = None,
+    storage_manager: StorageManager | None = None,
+) -> list[str]:
+    """Reconcile stale RUNNING jobs and orphaned QUEUED/PROCESSING sources idempotently.
 
-    Does not blindly retry jobs with unknown side effects. Idempotent across repeated calls.
+    - Transitions stale RUNNING jobs to INTERRUPTED without blindly retrying.
+    - Reconciles orphaned QUEUED/PROCESSING sources that have no active job:
+      restores READY/PARTIALLY_READY when committed generation exists, else marks FAILED.
+    - Never deletes user-uploaded source files.
     """
     stale_running = queue.list_running_jobs()
     recovered_ids: list[str] = []
@@ -25,9 +44,63 @@ def recover_interrupted_jobs(queue: PersistentJobQueue) -> list[str]:
         )
         recovered_ids.append(job.id)
 
-    if recovered_ids:
+    reconciled_sources: list[dict[str, Any]] = []
+    target_db = db or queue._db
+    job_repo = JobRepository()
+    lifecycle = LifecycleService()
+
+    with target_db.session_scope() as session:
+        orphaned = list(
+            session.scalars(
+                select(Source).where(
+                    Source.status.in_(
+                        (SourceStatus.QUEUED.value, SourceStatus.PROCESSING.value)
+                    )
+                )
+            ).all()
+        )
+        for src in orphaned:
+            active_count = job_repo.count_active_for_source(session, src.id)
+            if active_count > 0:
+                continue
+
+            if src.content_generation >= 1 and src.chunk_count > 0:
+                restored = (
+                    SourceStatus.PARTIALLY_READY.value
+                    if src.extraction_completeness == "PARTIAL"
+                    else SourceStatus.READY.value
+                )
+                src.status = restored
+                src.error_message = (
+                    "Recovered interrupted reprocessing; prior committed generation preserved."
+                )
+            else:
+                src.status = SourceStatus.FAILED.value
+                src.error_message = (
+                    "Reconciled orphaned ingestion state on startup; no active job remained."
+                )
+                lifecycle.record_event(
+                    session,
+                    source_id=src.id,
+                    knowledge_base_id=src.knowledge_base_id,
+                    content_generation=src.content_generation,
+                    event_type=LifecycleEventType.SOURCE_PROCESSING_FAILED,
+                    payload={"reason": "startup_orphan_reconciliation"},
+                )
+            src.updated_at = datetime.now(UTC)
+            reconciled_sources.append({"source_id": src.id, "status": src.status})
+
+    if storage_manager is not None:
+        storage_manager.cleanup_expired(dry_run=False, tmp_ttl_hours=24)
+
+    if recovered_ids or reconciled_sources:
         logger.warning(
-            "Recovered interrupted jobs on startup",
-            extra={"extra_fields": {"recovered_job_ids": recovered_ids}},
+            "Startup lifecycle recovery completed",
+            extra={
+                "extra_fields": {
+                    "recovered_job_ids": recovered_ids,
+                    "reconciled_sources": reconciled_sources,
+                }
+            },
         )
     return recovered_ids

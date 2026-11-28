@@ -10,7 +10,10 @@ from typing import Any
 from backend.app.core.exceptions import EntityNotFoundError, ServiceConflictError
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.repositories.job_repository import JobRepository
+from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.session import DatabaseManager
+from backend.app.ingestion.contracts import SourceStatus
+from backend.app.ingestion.lifecycle import LifecycleEventType, LifecycleService
 
 
 class JobStatus(StrEnum):
@@ -174,7 +177,7 @@ class PersistentJobQueue:
             return job
 
     def request_cancellation(self, job_id: str, *, reason: str | None = None) -> IngestionJob:
-        """Request cancellation; immediately cancels PENDING/QUEUED/INTERRUPTED jobs."""
+        """Request cancellation; cancels queued/pending/interrupted jobs and syncs source."""
         with self._db.session_scope() as session:
             job = self._repo.get_by_id(session, job_id)
             if job is None:
@@ -194,11 +197,39 @@ class PersistentJobQueue:
                 job.status = JobStatus.CANCELLED.value
                 job.completed_at = now
                 job.error_message = reason or "Cancelled before execution."
+                self._sync_source_on_cancel(session, job, job.error_message)
             elif reason:
                 job.error_message = reason
             session.flush()
             session.refresh(job)
             return job
+
+    def _sync_source_on_cancel(self, session, job: IngestionJob, reason: str) -> None:
+        if job.job_type != "document_ingestion" or not job.source_id:
+            return
+        source = SourceRepository().get_by_id(session, job.source_id)
+        if source is None:
+            return
+        if source.status in (SourceStatus.QUEUED.value, SourceStatus.PROCESSING.value):
+            payload = job.payload_json or {}
+            prev_status = payload.get("previous_source_status")
+            if source.content_generation >= 1 and prev_status in (
+                SourceStatus.READY.value,
+                SourceStatus.PARTIALLY_READY.value,
+            ):
+                source.status = prev_status
+            else:
+                source.status = SourceStatus.CANCELLED.value
+                source.error_message = reason[:2000]
+            source.updated_at = datetime.now(UTC)
+            LifecycleService().record_event(
+                session,
+                source_id=source.id,
+                knowledge_base_id=source.knowledge_base_id,
+                content_generation=source.content_generation,
+                event_type=LifecycleEventType.SOURCE_PROCESSING_CANCELLED,
+                payload={"job_id": job.id, "restored_status": source.status},
+            )
 
     def mark_cancelled(self, job_id: str, *, reason: str = "Job cancelled.") -> IngestionJob:
         with self._db.session_scope() as session:

@@ -8,7 +8,8 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 1 | Resource Protection & System Infrastructure | Complete (Validated) |
 | Phase 2 | Backend & Database Architecture | Complete (Validated) |
 | Phase 2.1 | Foundation Hardening & Regression Validation | Complete |
-| Phase 3 | Document Ingestion & Processing | Complete |
+| Phase 3 | Document Ingestion & Processing | Complete (Validated) |
+| Phase 3.1 | Ingestion Lifecycle Hardening & Indexing Preparation | Complete |
 | Phase 4 | Embedding & Vector Intelligence | Pending |
 | Phase 5 | Core RAG & Generation | Pending |
 | Phase 6 | OCR & Visual Intelligence | Pending |

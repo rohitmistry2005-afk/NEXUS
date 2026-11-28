@@ -1,9 +1,11 @@
-"""Lightweight tokenizer loader and manager for token-aware chunking."""
+"""Lightweight tokenizer loader, checksum verifier, and manifest manager."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,14 +25,28 @@ class TokenizedText:
     offsets: list[tuple[int, int]]
 
 
+@dataclass(frozen=True)
+class TokenizerArtifactManifest:
+    model_id: str
+    repository_id: str
+    revision: str
+    relative_path: str
+    expected_checksum: str
+    actual_checksum: str
+    file_size_bytes: int
+    verification_status: str
+    verified_at_utc: str
+
+
 class TokenizerManager:
-    """Manages project-local tokenizer loading and deterministic token counting."""
+    """Manages project-local tokenizer loading, checksum verification, and token counting."""
 
     def __init__(self, settings: Settings, *, allow_fallback: bool = False) -> None:
         self._settings = settings
         self._allow_fallback = allow_fallback
         self._tokenizer: Tokenizer | None = None
         self._provenance: dict[str, Any] = {}
+        self._manifest: TokenizerArtifactManifest | None = None
         self._mode: str = "uninitialized"
 
     @property
@@ -50,12 +66,75 @@ class TokenizerManager:
             return
 
         if self.tokenizer_file.exists():
-            self._tokenizer = Tokenizer.from_file(str(self.tokenizer_file))
-            # Disable truncation/padding so we inspect exact full token sequences safely
-            self._tokenizer.no_truncation()
-            self._tokenizer.no_padding()
+            raw_bytes = self.tokenizer_file.read_bytes()
+            actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+            actual_size = len(raw_bytes)
+
+            prov: dict[str, Any] = {}
             if self.provenance_file.exists():
-                self._provenance = json.loads(self.provenance_file.read_text(encoding="utf-8"))
+                try:
+                    prov = json.loads(self.provenance_file.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    raise TokenizerUnavailableError(
+                        "Tokenizer provenance manifest is malformed.",
+                        details={"error": exc.__class__.__name__},
+                    ) from exc
+
+            expected_sha = str(
+                prov.get("expected_sha256")
+                or prov.get("sha256")
+                or self._settings.expected_tokenizer_sha256
+            )
+            expected_rev = str(
+                prov.get("revision") or self._settings.expected_tokenizer_revision
+            )
+            expected_repo = str(prov.get("repo") or self._settings.expected_tokenizer_id)
+            expected_size = prov.get("size_bytes")
+
+            if expected_sha and actual_sha256 != expected_sha:
+                raise TokenizerUnavailableError(
+                    "Tokenizer artifact SHA-256 checksum verification failed.",
+                    details={
+                        "expected_sha256": expected_sha,
+                        "actual_sha256": actual_sha256,
+                    },
+                )
+            if expected_size is not None and int(expected_size) != actual_size:
+                raise TokenizerUnavailableError(
+                    "Tokenizer artifact file size mismatch.",
+                    details={"expected_size": int(expected_size), "actual_size": actual_size},
+                )
+            if (
+                self._settings.expected_tokenizer_sha256
+                and actual_sha256 != self._settings.expected_tokenizer_sha256
+            ):
+                raise TokenizerUnavailableError(
+                    "Tokenizer artifact checksum does not match configured approved baseline.",
+                    details={"actual_sha256": actual_sha256},
+                )
+
+            try:
+                self._tokenizer = Tokenizer.from_file(str(self.tokenizer_file))
+                self._tokenizer.no_truncation()
+                self._tokenizer.no_padding()
+            except Exception as exc:
+                raise TokenizerUnavailableError(
+                    "Failed to load verified tokenizer.json artifact.",
+                    details={"error": exc.__class__.__name__},
+                ) from exc
+
+            self._provenance = prov
+            self._manifest = TokenizerArtifactManifest(
+                model_id=str(prov.get("model_id", "all-MiniLM-L6-v2")),
+                repository_id=expected_repo,
+                revision=expected_rev,
+                relative_path="tokenizers/all-MiniLM-L6-v2/tokenizer.json",
+                expected_checksum=expected_sha,
+                actual_checksum=actual_sha256,
+                file_size_bytes=actual_size,
+                verification_status="VERIFIED",
+                verified_at_utc=datetime.now(UTC).isoformat(),
+            )
             self._mode = "hf_tokenizers"
             return
 
@@ -87,6 +166,40 @@ class TokenizerManager:
             return str(self._provenance.get("revision", "local"))[:16]
         return "fallback-1"
 
+    @property
+    def full_revision(self) -> str:
+        self.ensure_loaded()
+        if self._mode == "hf_tokenizers":
+            return str(self._provenance.get("revision", "local"))
+        return "fallback-1"
+
+    @property
+    def checksum(self) -> str:
+        self.ensure_loaded()
+        if self._manifest is not None:
+            return self._manifest.actual_checksum
+        return "fallback-unverified"
+
+    def get_manifest(self) -> TokenizerArtifactManifest | None:
+        self.ensure_loaded()
+        return self._manifest
+
+    def verify_compatibility(
+        self,
+        *,
+        expected_identifier: str,
+        expected_revision: str,
+        expected_checksum: str | None = None,
+    ) -> bool:
+        self.ensure_loaded()
+        if not self.is_model_compatible or self._manifest is None:
+            return False
+        if self._manifest.repository_id != expected_identifier:
+            return False
+        if self._manifest.revision != expected_revision:
+            return False
+        return not (expected_checksum and self._manifest.actual_checksum != expected_checksum)
+
     def encode_with_offsets(self, text: str) -> TokenizedText:
         self.ensure_loaded()
         if not text:
@@ -100,7 +213,6 @@ class TokenizerManager:
                 offsets=[(int(s), int(e)) for s, e in enc.offsets],
             )
 
-        # Explicitly flagged non-model-compatible fallback (only when allow_fallback=True)
         tokens: list[str] = []
         offsets: list[tuple[int, int]] = []
         idx = 0
@@ -115,3 +227,12 @@ class TokenizerManager:
 
     def count_tokens(self, text: str) -> int:
         return len(self.encode_with_offsets(text).ids)
+
+    def count_tokens_with_special_tokens(self, text: str) -> int:
+        """Count tokens including model special tokens ([CLS], [SEP])."""
+        self.ensure_loaded()
+        if not text:
+            return 0
+        if self._mode == "hf_tokenizers" and self._tokenizer is not None:
+            return len(self._tokenizer.encode(text, add_special_tokens=True).ids)
+        return self.count_tokens(text) + 2

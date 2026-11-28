@@ -63,6 +63,8 @@ class SourceResponse(BaseModel):
     ocr_pages_json: list[int] | None = None
     processing_warnings_json: list[str] | None = None
     processed_at: datetime | None = None
+    content_generation: int = 0
+    chunking_config_hash: str | None = None
     metadata_json: dict[str, Any]
     error_message: str | None
     created_at: datetime

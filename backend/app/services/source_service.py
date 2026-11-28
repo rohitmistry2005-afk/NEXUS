@@ -25,6 +25,7 @@ from backend.app.database.repositories.knowledge_repository import KnowledgeRepo
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.contracts import SourceStatus
+from backend.app.ingestion.lifecycle import LifecycleEventType, LifecycleService
 
 logger = get_logger("source_service")
 
@@ -171,9 +172,18 @@ class SourceService:
             )
             rel_to_delete = source.relative_storage_path
             kb_id = source.knowledge_base_id
-            # Mark DELETING tombstone first before filesystem operations
+            prev_gen = source.content_generation
+            # Mark DELETING tombstone and persist outbox event before filesystem operations
             source.status = SourceStatus.DELETING.value
             source.updated_at = datetime.now(UTC)
+            LifecycleService().record_event(
+                session,
+                source_id=source.id,
+                knowledge_base_id=kb_id,
+                content_generation=prev_gen,
+                event_type=LifecycleEventType.SOURCE_DELETION_REQUESTED,
+                payload={"storage_verified": is_verified_upload},
+            )
 
         # Delete physical uploaded file ONLY for server-verified uploads inside <kb_id>/<source_id>/
         if is_verified_upload and rel_to_delete:
@@ -205,9 +215,18 @@ class SourceService:
         with self._db.session_scope() as session:
             source = self._source_repo.get_by_id(session, source_id)
             if source is not None:
+                prev_gen = source.content_generation
                 self._chunk_repo.delete_for_source(session, source_id)
                 self._content_repo.delete_for_source(session, source_id)
                 self._job_repo.delete_terminal_for_source(session, source_id)
                 self._source_repo.delete(session, source)
+                LifecycleService().record_event(
+                    session,
+                    source_id=None,
+                    knowledge_base_id=kb_id,
+                    content_generation=prev_gen,
+                    event_type=LifecycleEventType.SOURCE_DELETION_COMPLETED,
+                    payload={"deleted_source_id": source_id},
+                )
 
         self._storage.invalidate_cache()
