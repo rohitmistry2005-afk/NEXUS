@@ -1,0 +1,275 @@
+"""NEXUS FastAPI application factory, lifespan wiring, and centralized error handling."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from backend.app.api.router import api_v1_router
+from backend.app.core.config import Settings, get_settings
+from backend.app.core.exceptions import NexusError
+from backend.app.core.logging import (
+    configure_logging,
+    get_correlation_id,
+    get_logger,
+    reset_correlation_id,
+    set_correlation_id,
+    shutdown_logging,
+)
+from backend.app.core.model_manager import ModelManager
+from backend.app.core.resource_guard import ResourceGuard, ResourceProbe
+from backend.app.core.storage_manager import StorageManager
+from backend.app.core.worker_manager import WorkerManager
+from backend.app.database.session import DatabaseManager
+from backend.app.jobs.dispatcher import JobDispatcher, JobHandlerRegistry, create_default_registry
+from backend.app.jobs.queue import PersistentJobQueue
+from backend.app.jobs.recovery import recover_interrupted_jobs
+from backend.app.schemas.common import ErrorResponse
+from backend.app.services.job_service import JobService
+from backend.app.services.knowledge_service import KnowledgeService
+from backend.app.services.source_service import SourceService
+from backend.app.services.system_service import SystemService
+
+logger = get_logger("main")
+
+
+@dataclass
+class AppContainer:
+    """Explicit service container attached to app.state."""
+
+    settings: Settings
+    storage_manager: StorageManager
+    resource_guard: ResourceGuard
+    model_manager: ModelManager
+    worker_manager: WorkerManager
+    db: DatabaseManager
+    job_queue: PersistentJobQueue
+    job_registry: JobHandlerRegistry
+    job_dispatcher: JobDispatcher
+    knowledge_service: KnowledgeService
+    source_service: SourceService
+    job_service: JobService
+    system_service: SystemService
+
+
+def build_container(
+    settings: Settings,
+    *,
+    probe: ResourceProbe | None = None,
+    database_url: str | None = None,
+) -> AppContainer:
+    storage_manager = StorageManager(settings)
+    resource_guard = ResourceGuard(settings, storage_manager, probe=probe)
+    model_manager = ModelManager(settings, resource_guard, storage_manager)
+    worker_manager = WorkerManager(settings, resource_guard)
+    db = DatabaseManager(settings, database_url=database_url)
+    job_queue = PersistentJobQueue(db)
+    job_registry = create_default_registry()
+    job_dispatcher = JobDispatcher(
+        queue=job_queue,
+        registry=job_registry,
+        resource_guard=resource_guard,
+        storage_manager=storage_manager,
+        worker_manager=worker_manager,
+    )
+    knowledge_service = KnowledgeService(db)
+    source_service = SourceService(db, storage_manager)
+    job_service = JobService(
+        db=db,
+        queue=job_queue,
+        registry=job_registry,
+        dispatcher=job_dispatcher,
+        resource_guard=resource_guard,
+        worker_manager=worker_manager,
+    )
+    system_service = SystemService(
+        settings=settings,
+        db=db,
+        resource_guard=resource_guard,
+        storage_manager=storage_manager,
+        model_manager=model_manager,
+        worker_manager=worker_manager,
+        job_registry=job_registry,
+    )
+    return AppContainer(
+        settings=settings,
+        storage_manager=storage_manager,
+        resource_guard=resource_guard,
+        model_manager=model_manager,
+        worker_manager=worker_manager,
+        db=db,
+        job_queue=job_queue,
+        job_registry=job_registry,
+        job_dispatcher=job_dispatcher,
+        knowledge_service=knowledge_service,
+        source_service=source_service,
+        job_service=job_service,
+        system_service=system_service,
+    )
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    probe: ResourceProbe | None = None,
+    database_url: str | None = None,
+    start_dispatcher: bool = True,
+) -> FastAPI:
+    """Create and configure the NEXUS FastAPI application."""
+    cfg = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        cfg.ensure_storage_directories()
+        cfg.configure_process_ml_caches()
+        configure_logging(
+            log_dir=cfg.resolved_log_dir,
+            log_level=cfg.log_level,
+            max_log_storage_mb=cfg.max_log_storage_mb,
+        )
+        container = build_container(cfg, probe=probe, database_url=database_url)
+        app.state.container = container
+
+        db_health = container.db.check_health()
+        if db_health.get("schema_ready"):
+            recover_interrupted_jobs(container.job_queue)
+        else:
+            logger.warning(
+                "Database schema not yet migrated; run alembic upgrade head.",
+                extra={"extra_fields": {"missing_tables": db_health.get("missing_tables", [])}},
+            )
+
+        if start_dispatcher and db_health.get("schema_ready"):
+            container.job_dispatcher.start()
+
+        logger.info(
+            "NEXUS backend started",
+            extra={
+                "extra_fields": {
+                    "host": cfg.host,
+                    "port": cfg.port,
+                    "env": cfg.env,
+                    "schema_ready": db_health.get("schema_ready"),
+                }
+            },
+        )
+        try:
+            yield
+        finally:
+            logger.info("NEXUS backend shutting down")
+            container.job_dispatcher.stop(timeout_seconds=5.0)
+            container.model_manager.shutdown()
+            container.db.dispose()
+            shutdown_logging()
+            logging.shutdown()
+
+    app = FastAPI(
+        title=f"{cfg.app_name} — Multimodal RAG Knowledge Intelligence Engine",
+        version=cfg.app_version,
+        description="Foundational backend, resource protection, and persistent job queue API.",
+        docs_url="/docs",
+        redoc_url="/redoc",
+        openapi_url="/openapi.json",
+        lifespan=lifespan,
+    )
+
+    # Conservative localhost-only CORS policy
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Correlation-ID"],
+    )
+
+    @app.middleware("http")
+    async def correlation_id_middleware(request: Request, call_next):
+        corr_id = request.headers.get("X-Correlation-ID") or uuid.uuid4().hex
+        token = set_correlation_id(corr_id)
+        try:
+            response = await call_next(request)
+            response.headers["X-Correlation-ID"] = corr_id
+            return response
+        finally:
+            reset_correlation_id(token)
+
+    @app.exception_handler(NexusError)
+    async def nexus_error_handler(_request: Request, exc: NexusError) -> JSONResponse:
+        corr_id = get_correlation_id()
+        payload = ErrorResponse(
+            error_code=exc.error_code,
+            message=exc.message,
+            details=exc.details,
+            correlation_id=corr_id,
+        )
+        return JSONResponse(status_code=exc.http_status, content=payload.model_dump())
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        corr_id = get_correlation_id()
+        safe_errors = [
+            {
+                "loc": list(err.get("loc", ())),
+                "msg": err.get("msg", "Invalid input"),
+                "type": err.get("type", "value_error"),
+            }
+            for err in exc.errors()
+        ]
+        payload = ErrorResponse(
+            error_code="VALIDATION_ERROR",
+            message="Request validation failed.",
+            details={"errors": safe_errors},
+            correlation_id=corr_id,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content=payload.model_dump(),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(
+        _request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        corr_id = get_correlation_id()
+        payload = ErrorResponse(
+            error_code=f"HTTP_{exc.status_code}",
+            message=str(exc.detail),
+            details={},
+            correlation_id=corr_id,
+        )
+        return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        corr_id = get_correlation_id()
+        logger.exception(
+            "Unhandled internal server error",
+            extra={"extra_fields": {"exception_type": exc.__class__.__name__}},
+        )
+        payload = ErrorResponse(
+            error_code="INTERNAL_SERVER_ERROR",
+            message="An internal error occurred. Check local logs with correlation_id.",
+            details={},
+            correlation_id=corr_id,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=payload.model_dump(),
+        )
+
+    app.include_router(api_v1_router, prefix=cfg.api_v1_prefix)
+    return app
+
+
+app = create_app()

@@ -1,0 +1,41 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Environment secrets
+.env
+.env.local
+.env.*.local
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Project-owned runtime storage & databases
+storage/database/*.db
+storage/database/*.db-wal
+storage/database/*.db-shm
+storage/database/*.sqlite*
+storage/uploads/*
+storage/processed/*
+storage/models/*
+storage/tmp/*
+storage/logs/*
+!storage/**/.gitkeep
+
+# Reports generated locally
+reports/*.json
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

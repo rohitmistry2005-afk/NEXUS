@@ -1,0 +1,44 @@
+"""System resource, storage, model registry, and worker telemetry endpoints."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+
+from backend.app.api.dependencies import get_system_service
+from backend.app.schemas.system import (
+    ModelsResponse,
+    ResourceResponse,
+    StorageResponse,
+    WorkersResponse,
+)
+from backend.app.services.system_service import SystemService
+
+router = APIRouter(prefix="/system", tags=["System"])
+
+
+@router.get("/resources", response_model=ResourceResponse)
+def get_resources(
+    system_service: SystemService = Depends(get_system_service),
+) -> ResourceResponse:
+    return ResourceResponse(**system_service.get_resources())
+
+
+@router.get("/storage", response_model=StorageResponse)
+def get_storage(
+    system_service: SystemService = Depends(get_system_service),
+) -> StorageResponse:
+    return StorageResponse(**system_service.get_storage())
+
+
+@router.get("/models", response_model=ModelsResponse)
+def get_models(
+    system_service: SystemService = Depends(get_system_service),
+) -> ModelsResponse:
+    return ModelsResponse(**system_service.get_models())
+
+
+@router.get("/workers", response_model=WorkersResponse)
+def get_workers(
+    system_service: SystemService = Depends(get_system_service),
+) -> WorkersResponse:
+    return WorkersResponse(**system_service.get_workers())

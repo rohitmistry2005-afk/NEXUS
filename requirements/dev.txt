@@ -1,0 +1,5 @@
+-r core.txt
+-c constraints.txt
+pytest
+httpx
+ruff
