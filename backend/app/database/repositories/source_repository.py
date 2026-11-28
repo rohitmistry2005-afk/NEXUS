@@ -1,4 +1,4 @@
-"""Repository for Source metadata persistence operations."""
+"""Repository for Source metadata and physical upload persistence operations."""
 
 from __future__ import annotations
 
@@ -12,12 +12,13 @@ from backend.app.database.models.source import Source
 
 
 class SourceRepository:
-    """Encapsulates SQLAlchemy persistence for Source metadata records."""
+    """Encapsulates SQLAlchemy persistence for Source records."""
 
     def create(
         self,
         session: Session,
         *,
+        source_id: str | None = None,
         knowledge_base_id: str,
         original_filename: str,
         stored_filename: str,
@@ -28,19 +29,30 @@ class SourceRepository:
         content_hash: str | None,
         status: str,
         metadata_json: dict[str, Any],
+        storage_verified: bool = False,
+        source_origin: str = "METADATA_ONLY",
+        page_count: int | None = None,
+        processing_warnings_json: list[str] | None = None,
     ) -> Source:
-        source = Source(
-            knowledge_base_id=knowledge_base_id,
-            original_filename=original_filename,
-            stored_filename=stored_filename,
-            relative_storage_path=relative_storage_path,
-            media_type=media_type,
-            file_extension=file_extension,
-            file_size_bytes=file_size_bytes,
-            content_hash=content_hash,
-            status=status,
-            metadata_json=metadata_json,
-        )
+        kwargs: dict[str, Any] = {
+            "knowledge_base_id": knowledge_base_id,
+            "original_filename": original_filename,
+            "stored_filename": stored_filename,
+            "relative_storage_path": relative_storage_path,
+            "media_type": media_type,
+            "file_extension": file_extension,
+            "file_size_bytes": file_size_bytes,
+            "content_hash": content_hash,
+            "status": status,
+            "storage_verified": storage_verified,
+            "source_origin": source_origin,
+            "page_count": page_count,
+            "processing_warnings_json": processing_warnings_json,
+            "metadata_json": metadata_json,
+        }
+        if source_id is not None:
+            kwargs["id"] = source_id
+        source = Source(**kwargs)
         session.add(source)
         session.flush()
         session.refresh(source)
@@ -89,6 +101,14 @@ class SourceRepository:
             select(func.count())
             .select_from(Source)
             .where(Source.knowledge_base_id == knowledge_base_id)
+        )
+        return int(session.scalar(stmt) or 0)
+
+    def sum_verified_upload_bytes(self, session: Session) -> int:
+        stmt = (
+            select(func.coalesce(func.sum(Source.file_size_bytes), 0))
+            .select_from(Source)
+            .where(Source.storage_verified.is_(True))
         )
         return int(session.scalar(stmt) or 0)
 

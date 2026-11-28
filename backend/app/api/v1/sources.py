@@ -1,17 +1,67 @@
-"""Source metadata REST API endpoints."""
+"""Source metadata, multipart upload, ingestion, reprocessing, and inspection endpoints."""
 
 from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
 
-from backend.app.api.dependencies import get_source_service
+from backend.app.api.dependencies import (
+    get_content_service,
+    get_ingestion_service,
+    get_source_service,
+)
+from backend.app.schemas.chunk import ChunkResponse
 from backend.app.schemas.common import PaginatedResponse
+from backend.app.schemas.content import ContentUnitResponse
+from backend.app.schemas.ingestion import (
+    IngestRequest,
+    ReprocessRequest,
+    SourcePreviewResponse,
+    SourceProcessingResponse,
+    UploadSourceResponse,
+)
+from backend.app.schemas.job import JobResponse
 from backend.app.schemas.source import SourceCreate, SourceResponse
+from backend.app.services.content_service import ContentService
+from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.source_service import SourceService
 
 router = APIRouter(prefix="/sources", tags=["Sources"])
+
+
+@router.post("/upload", response_model=UploadSourceResponse, status_code=status.HTTP_201_CREATED)
+def upload_source_document(
+    request: Request,
+    knowledge_base_id: UUID = Form(...),
+    auto_ingest: bool = Form(default=False),
+    file: UploadFile = File(...),
+    ingestion_service: IngestionService = Depends(get_ingestion_service),
+) -> UploadSourceResponse:
+    raw_len = request.headers.get("content-length")
+    declared_len = int(raw_len) if raw_len and raw_len.isdigit() else None
+    source, job, warnings = ingestion_service.upload_document(
+        knowledge_base_id=str(knowledge_base_id),
+        upload_file=file,
+        auto_ingest=auto_ingest,
+        declared_content_length=declared_len,
+    )
+    return UploadSourceResponse(
+        source_id=UUID(source.id),
+        knowledge_base_id=UUID(source.knowledge_base_id),
+        original_filename=source.original_filename,
+        media_type=source.media_type,
+        file_extension=source.file_extension,
+        file_size_bytes=source.file_size_bytes,
+        content_hash=source.content_hash or "",
+        status=source.status,
+        storage_verified=source.storage_verified,
+        source_origin=source.source_origin,
+        page_count=source.page_count,
+        ingestion_job_id=UUID(job.id) if job is not None else None,
+        warnings=warnings,
+        created_at=source.created_at,
+    )
 
 
 @router.post("", response_model=SourceResponse, status_code=status.HTTP_201_CREATED)
@@ -69,3 +119,99 @@ def delete_source(
 ) -> Response:
     service.delete(str(source_id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{source_id}/processing", response_model=SourceProcessingResponse)
+def get_source_processing(
+    source_id: UUID,
+    ingestion_service: IngestionService = Depends(get_ingestion_service),
+) -> SourceProcessingResponse:
+    info = ingestion_service.get_processing_status(str(source_id))
+    return SourceProcessingResponse(**info)
+
+
+@router.post(
+    "/{source_id}/ingest",
+    response_model=JobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def ingest_source(
+    source_id: UUID,
+    payload: IngestRequest | None = None,
+    ingestion_service: IngestionService = Depends(get_ingestion_service),
+) -> JobResponse:
+    prio = payload.priority if payload is not None else 5
+    job = ingestion_service.queue_ingestion(
+        source_id=str(source_id), priority=prio, reprocess=False
+    )
+    return JobResponse.model_validate(job)
+
+
+@router.post(
+    "/{source_id}/reprocess",
+    response_model=JobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def reprocess_source(
+    source_id: UUID,
+    payload: ReprocessRequest | None = None,
+    ingestion_service: IngestionService = Depends(get_ingestion_service),
+) -> JobResponse:
+    req = payload or ReprocessRequest()
+    ingestion_service.validate_reprocess_confirm(req.confirm_replace)
+    job = ingestion_service.queue_ingestion(
+        source_id=str(source_id), priority=req.priority, reprocess=True
+    )
+    return JobResponse.model_validate(job)
+
+
+@router.get("/{source_id}/content", response_model=PaginatedResponse[ContentUnitResponse])
+def list_source_content_units(
+    source_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    unit_type: str | None = Query(default=None),
+    content_service: ContentService = Depends(get_content_service),
+) -> PaginatedResponse[ContentUnitResponse]:
+    items, total = content_service.list_content_units(
+        source_id=str(source_id),
+        offset=offset,
+        limit=limit,
+        unit_type=unit_type,
+    )
+    return PaginatedResponse(
+        items=[ContentUnitResponse.model_validate(u) for u in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{source_id}/chunks", response_model=PaginatedResponse[ChunkResponse])
+def list_source_chunks(
+    source_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    content_service: ContentService = Depends(get_content_service),
+) -> PaginatedResponse[ChunkResponse]:
+    items, total = content_service.list_chunks(
+        source_id=str(source_id),
+        offset=offset,
+        limit=limit,
+    )
+    return PaginatedResponse(
+        items=[ChunkResponse(**item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{source_id}/preview", response_model=SourcePreviewResponse)
+def get_source_preview(
+    source_id: UUID,
+    max_chars: int = Query(default=2000, ge=100, le=8000),
+    content_service: ContentService = Depends(get_content_service),
+) -> SourcePreviewResponse:
+    preview = content_service.get_source_preview(source_id=str(source_id), max_chars=max_chars)
+    return SourcePreviewResponse(**preview)

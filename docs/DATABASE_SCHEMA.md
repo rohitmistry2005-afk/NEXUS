@@ -1,67 +1,33 @@
-# NEXUS Database Schema (Phase 2)
+# NEXUS Database Schema (Phases 2–3)
 
-## Engine & Configuration
+## Engine & Migrations
 
-- **Database**: SQLite (`storage/database/nexus.db` by default).
-- **Migrations**: Managed exclusively via Alembic (`alembic.ini`, `backend/migrations/`).
-- **SQLite Pragmas** (enforced per connection in `backend/app/database/session.py`):
-  - `PRAGMA foreign_keys = ON`
-  - `PRAGMA journal_mode = WAL` (file-backed DBs)
-  - `PRAGMA synchronous = NORMAL`
-  - `PRAGMA busy_timeout = 5000`
-
-## Implemented Entities
-
-### 1. `knowledge_bases`
-
-- `id` (`String(36)`, PK, UUID)
-- `name` (`String(120)`, NOT NULL, UNIQUE)
-- `description` (`Text`, NOT NULL)
-- `status` (`String(32)`, NOT NULL, default `"ACTIVE"`)
-- `created_at`, `updated_at` (`DateTime(timezone=True)`, UTC)
-- Indexes: `ix_knowledge_bases_status_created (status, created_at)`
-
-### 2. `sources`
-
-- `id` (`String(36)`, PK, UUID)
-- `knowledge_base_id` (`String(36)`, FK -> `knowledge_bases.id`, `ON DELETE RESTRICT`, indexed)
-- `original_filename`, `stored_filename` (`String(255)`, NOT NULL)
-- `relative_storage_path` (`String(512)`, NOT NULL, validated inside project `uploads`)
-- `media_type` (`String(128)`, NOT NULL), `file_extension` (`String(32)`, NOT NULL)
-- `file_size_bytes` (`Integer`, NOT NULL, `CHECK >= 0`)
-- `content_hash` (`String(128)`, nullable)
-- `status` (`String(32)`, NOT NULL, default `"REGISTERED"`)
-- `metadata_json` (`JSON`, NOT NULL), `error_message` (`Text`, nullable)
-- `created_at`, `updated_at` (`DateTime(timezone=True)`, UTC)
-- Constraints/Indexes: `uq_sources_kb_content_hash (knowledge_base_id, content_hash)`, `ix_sources_kb_status`, `ix_sources_created_at`
-
-### 3. `ingestion_jobs`
-
-- `id` (`String(36)`, PK, UUID)
-- `knowledge_base_id` (`String(36)`, FK -> `knowledge_bases.id`, `ON DELETE RESTRICT`, indexed)
-- `source_id` (`String(36)`, FK -> `sources.id`, `ON DELETE RESTRICT`, nullable, indexed)
-- `job_type` (`String(64)`, NOT NULL, indexed)
-- `status` (`String(32)`, NOT NULL, indexed)
-- `priority` (`Integer`, NOT NULL, `CHECK 1..10`)
-- `progress` (`Integer`, NOT NULL, `CHECK 0..100`)
-- `payload_json`, `result_json` (`JSON`), `error_message` (`Text`)
-- `attempt_count` (`CHECK >= 0`), `max_attempts` (`CHECK >= 1`), `cancellation_requested` (`Boolean`)
-- `worker_id` (`String(64)`), `heartbeat_at`, `created_at`, `started_at`, `completed_at`, `updated_at`
-- Indexes: `ix_ingestion_jobs_queue_order (status, priority, created_at)`
+- **Database**: SQLite (`storage/database/nexus.db`), `PRAGMA foreign_keys=ON`, `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, `PRAGMA busy_timeout=5000`.
+- **Migrations**:
+  - `0001_initial_schema`: `knowledge_bases`, `sources`, `ingestion_jobs`.
+  - `0002_document_ingestion_schema`: Extends `sources` (backfilling legacy `REGISTERED` rows to `METADATA_ONLY` with `storage_verified=0`) and creates `content_units`, `chunks`, and `chunk_content_units`.
 
 ```mermaid
 erDiagram
     KNOWLEDGE_BASES ||--o{ SOURCES : contains
     KNOWLEDGE_BASES ||--o{ INGESTION_JOBS : schedules
     SOURCES ||--o{ INGESTION_JOBS : processes
+    SOURCES ||--o{ CONTENT_UNITS : extracts
+    SOURCES ||--o{ CHUNKS : generates
+    CONTENT_UNITS ||--o{ CHUNKS : primary_unit
+    CHUNKS ||--o{ CHUNK_CONTENT_UNITS : maps
+    CONTENT_UNITS ||--o{ CHUNK_CONTENT_UNITS : contributes
 ```
 
-## Planned Schema Extensibility (Phase 3+)
+## Tables
 
-The following entities are planned for subsequent phases and are intentionally **not** created prematurely:
+1. **`knowledge_bases`**: `id`, `name` (unique), `description`, `status`, timestamps.
+2. **`sources`**: Adds `storage_verified`, `source_origin` (`METADATA_ONLY` vs `UPLOADED`), `page_count`, `content_unit_count`, `chunk_count`, `extracted_text_bytes`, `processing_version`, `extraction_completeness`, `ocr_required`, `ocr_pages_json`, `processing_warnings_json`, `processed_at`, plus indexes `ix_sources_status` and `ix_sources_content_hash`. Unique constraint `(knowledge_base_id, content_hash)` enforces per-KB deduplication.
+3. **`content_units`**: Extracted structural units (`unit_type`, `sequence_index` unique per source, `raw_text`, `normalized_text`, nullable `page_number`, `paragraph_index`, `line_start`, `line_end`, `heading_path_json`, `bounding_box_json`, `metadata_json`, `extraction_status`, `processor_version`) with `ON DELETE CASCADE` from `sources`.
+4. **`chunks`**: Deterministic token-bounded chunks (`sequence_index` unique per source, `primary_content_unit_id`, `text`, `token_count >= 1`, `tokenizer_identifier`, `tokenizer_version`, `chunking_strategy`, `chunking_version`, `normalized_start_offset`, `normalized_end_offset`, `content_hash`, `page_number`, `heading_path_json`, `metadata_json`).
+5. **`chunk_content_units`**: Composite PK `(chunk_id, content_unit_id)` with `position_order` preserving full multi-unit provenance when chunks span multiple `ContentUnit`s.
+6. **`ingestion_jobs`**: Persistent SQLite job queue with priority, progress (`0..100`), retry counters, cancellation flag, worker ID, and heartbeat timestamp.
 
-- `ContentUnit`: Parsed chunks/segments linked to `sources.id` and `knowledge_bases.id`.
-- `VectorReference`: Links `ContentUnit.id` to external/local vector index IDs and embedding model metadata.
-- `Conversation`, `Message`, `Citation`: Multi-turn RAG history linked to `knowledge_bases.id` and verified `ContentUnit.id` citations.
-- `Entity`, `Relationship`: Knowledge graph nodes/edges extracted from `ContentUnit`s.
-- `Experiment`: Evaluation/benchmarking runs across retrieval and model configurations.
+## Source Lifecycle States
+
+`METADATA_ONLY` -> `UPLOADED` -> `QUEUED` -> `PROCESSING` -> `READY | PARTIALLY_READY | OCR_REQUIRED | FAILED | CANCELLED` (and `DELETING` tombstone during deletion).

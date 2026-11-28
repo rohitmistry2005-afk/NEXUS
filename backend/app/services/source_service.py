@@ -1,24 +1,36 @@
-"""Business logic for Source metadata registration and safe management."""
+"""Business logic for Source metadata registration and safe document deletion."""
 
 from __future__ import annotations
 
+import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 
-from backend.app.core.exceptions import EntityNotFoundError, ServiceConflictError
+from backend.app.core.exceptions import (
+    EntityNotFoundError,
+    ServiceConflictError,
+    UnsafeStoragePathError,
+)
+from backend.app.core.logging import get_logger
 from backend.app.core.security import sanitize_filename
 from backend.app.core.storage_manager import StorageManager
 from backend.app.database.models.source import Source
+from backend.app.database.repositories.chunk_repository import ChunkRepository
+from backend.app.database.repositories.content_repository import ContentRepository
 from backend.app.database.repositories.job_repository import JobRepository
 from backend.app.database.repositories.knowledge_repository import KnowledgeRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.session import DatabaseManager
+from backend.app.ingestion.contracts import SourceStatus
+
+logger = get_logger("source_service")
 
 
 class SourceService:
-    """Manages source metadata records without accepting arbitrary external filesystem paths."""
+    """Manages source metadata records, verified upload lifecycle, and safe deletion."""
 
     def __init__(
         self,
@@ -27,12 +39,16 @@ class SourceService:
         kb_repo: KnowledgeRepository | None = None,
         source_repo: SourceRepository | None = None,
         job_repo: JobRepository | None = None,
+        content_repo: ContentRepository | None = None,
+        chunk_repo: ChunkRepository | None = None,
     ) -> None:
         self._db = db
         self._storage = storage_manager
         self._kb_repo = kb_repo or KnowledgeRepository()
         self._source_repo = source_repo or SourceRepository()
         self._job_repo = job_repo or JobRepository()
+        self._content_repo = content_repo or ContentRepository()
+        self._chunk_repo = chunk_repo or ChunkRepository()
 
     def register(
         self,
@@ -88,8 +104,13 @@ class SourceService:
                     file_extension=ext,
                     file_size_bytes=file_size_bytes,
                     content_hash=content_hash,
-                    status="METADATA_ONLY",
-                    metadata_json=metadata_json or {},
+                    status=SourceStatus.METADATA_ONLY.value,
+                    storage_verified=False,
+                    source_origin="METADATA_ONLY",
+                    metadata_json={
+                        **(metadata_json or {}),
+                        "unverified_caller_metadata": True,
+                    },
                 )
             except IntegrityError as exc:
                 raise ServiceConflictError(
@@ -125,7 +146,11 @@ class SourceService:
             )
 
     def delete(self, source_id: str) -> None:
-        """Safely delete source metadata when no active jobs depend on it."""
+        """Safely delete source records and verified uploaded files when no jobs are active."""
+        rel_to_delete: str | None = None
+        is_verified_upload = False
+        kb_id = ""
+
         with self._db.session_scope() as session:
             source = self._source_repo.get_by_id(session, source_id)
             if source is None:
@@ -141,5 +166,48 @@ class SourceService:
                     details={"source_id": source_id, "active_jobs": active_jobs},
                 )
 
-            self._job_repo.delete_terminal_for_source(session, source_id)
-            self._source_repo.delete(session, source)
+            is_verified_upload = bool(
+                source.storage_verified and source.source_origin == "UPLOADED"
+            )
+            rel_to_delete = source.relative_storage_path
+            kb_id = source.knowledge_base_id
+            # Mark DELETING tombstone first before filesystem operations
+            source.status = SourceStatus.DELETING.value
+            source.updated_at = datetime.now(UTC)
+
+        # Delete physical uploaded file ONLY for server-verified uploads inside <kb_id>/<source_id>/
+        if is_verified_upload and rel_to_delete:
+            expected_prefix = f"uploads/{kb_id}/{source_id}/"
+            if rel_to_delete.startswith(expected_prefix):
+                rel_under_uploads = rel_to_delete.removeprefix("uploads/")
+                try:
+                    target_file = self._storage.resolve_storage_path("uploads", rel_under_uploads)
+                    if target_file.exists():
+                        target_file.unlink()
+                    parent_dir = target_file.parent
+                    if parent_dir.exists() and parent_dir.name == source_id:
+                        shutil.rmtree(parent_dir, ignore_errors=False)
+                except (OSError, UnsafeStoragePathError) as exc:
+                    logger.warning(
+                        "Source physical deletion deferred due to filesystem lock/error",
+                        extra={"extra_fields": {"source_id": source_id, "error": str(exc)}},
+                    )
+                    with self._db.session_scope() as session:
+                        src = self._source_repo.get_by_id(session, source_id)
+                        if src is not None:
+                            src.error_message = f"Pending physical file cleanup: {exc}"
+                            src.updated_at = datetime.now(UTC)
+                    raise ServiceConflictError(
+                        "Failed to remove uploaded file from storage; deletion marked retryable.",
+                        details={"source_id": source_id},
+                    ) from exc
+
+        with self._db.session_scope() as session:
+            source = self._source_repo.get_by_id(session, source_id)
+            if source is not None:
+                self._chunk_repo.delete_for_source(session, source_id)
+                self._content_repo.delete_for_source(session, source_id)
+                self._job_repo.delete_terminal_for_source(session, source_id)
+                self._source_repo.delete(session, source)
+
+        self._storage.invalidate_cache()

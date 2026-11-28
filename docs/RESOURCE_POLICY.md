@@ -1,45 +1,29 @@
-# NEXUS Resource Protection Policy
+# NEXUS Resource Protection Policy (Phases 0–3)
 
-## Hardware Envelope
-
-- **OS**: Windows 11
-- **CPU**: Intel Core i5-13420H (8 physical / 12 logical cores)
-- **RAM**: 16 GB
-- **GPU**: NVIDIA GeForce RTX 3050 Laptop GPU (4 GB VRAM)
-- **Storage Envelope**: ~30–33 GB free on `C:\`; preserve >= 20 GB free; eventual NEXUS cap = **10 GB**; Phases 0–2 target = **< 1 GB**.
-
-## Mandatory Thresholds
+## Enforced Hardware & Storage Thresholds
 
 | Resource | Threshold | Action |
 |---|---|---|
 | `C:\` free storage | < 20 GB | `WARNING`: warn and block optional downloads |
 | `C:\` free storage | < 18 GB | `RESTRICTED`: block new storage-intensive jobs |
-| `C:\` free storage | < 15 GB | `CRITICAL`: request safe cancellation of heavy jobs |
-| Total project storage | >= 8 GB | `WARNING`: emit storage warning |
-| Total project storage | >= 10 GB | `RESTRICTED`: block additional nonessential writes |
-| Current phase budget | > 1 GB | Flag `phase_budget_exceeded` for approval |
-| System RAM utilization | >= 80% | `RESTRICTED`: block new heavy jobs |
-| System RAM utilization | >= 90% | `CRITICAL`: request safe cancellation of heavy jobs |
+| `C:\` free storage | < 15 GB | `CRITICAL`: recommend safe cancellation of heavy jobs |
+| Separate project drive free storage | < 18 GB / < 15 GB | Independent `RESTRICTED` / `CRITICAL` checks without double-counting when project is on `C:\` |
+| Current cumulative phase budget | > 1 GB | `RESTRICTED` (`PHASE_STORAGE_BUDGET_EXCEEDED`, HTTP `507`) when `NEXUS_ENFORCE_PHASE_BUDGET=true` |
+| Eventual project storage | >= 8 GB / >= 10 GB | `WARNING` / `RESTRICTED` (`PROJECT_STORAGE_QUOTA_EXCEEDED`, HTTP `507`) |
+| Cumulative uploaded documents | 200 MB | Block further uploads (`StorageQuotaError`, HTTP `507`) |
+| System RAM utilization | >= 80% / >= 90% | `RESTRICTED` (block heavy jobs) / `CRITICAL` (recommend safe cancellation) |
 | Available physical RAM | < 2 GB | `RESTRICTED`: block heavy processing |
-| Heavy processing workers | 1 | `ConcurrencyLimitError` (HTTP 429) if exceeded |
+| Heavy worker concurrency | 1 | `ConcurrencyLimitError` (HTTP `429`) if active slot occupied |
 
-## Peak Consumption & Reservations
+## Upload, Extraction, and Chunking Limits
 
-`ResourceGuard.evaluate` and `StorageManager.reserve_storage` evaluate **actual usage + active reservations + anticipated peak storage consumption** before admitting jobs, ensuring temporary files and database writes cannot silently breach limits. Essential SQLite consistency/recovery writes retain a minimum physical free-space check (`can_perform_essential_write`).
+- **File sizes**: PDF `50 MB`, DOCX `20 MB`, TXT/Markdown `5 MB`; streaming buffer `256 KiB` (`64 KiB..1 MiB`).
+- **DOCX archive limits**: max `2,000` entries, `100 MiB` cumulative uncompressed, `25 MiB` per entry, `100:1` max compression ratio; rejects traversal, macros, executables, and `<!DOCTYPE`/`<!ENTITY`.
+- **Extraction limits**: max `200` PDF pages, `10 MiB` extracted text per document, `5,000` content units, `10,000` chunks per source, `300s` default ingestion timeout (`900s` max).
+- **Tokenizer artifact policy**: `storage/tokenizers/all-MiniLM-L6-v2/tokenizer.json` (`466,247` bytes, pinned Hugging Face commit `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`, SHA-256 recorded in `provenance.json`); zero model weights downloaded.
 
-## Model & Worker Lifecycle
+## Process-Tree Monitoring & Limitations
 
-- Default model device: `cpu`; automatic model downloads: **disabled** (`NEXUS_ALLOW_MODEL_DOWNLOADS=false`).
-- Maximum active heavy models: `1`; idle unload timeout: `300s`.
-- Heavy worker concurrency: `1`, using cooperative `CancellationToken`, heartbeat checks, execution timeouts, and Windows `spawn`-safe multiprocessing when process isolation is used. Only NEXUS-tracked workers/processes may be stopped by `WorkerManager`.
-
-## Cache Management & Cleanup Restrictions
-
-- Temporary file expiration default: **24 hours**.
-- Maximum rotating log storage default: **50 MB** (`5 x 10 MB` across active + 4 backups).
-- `scripts/cleanup_cache.py` defaults to **dry-run**; deletion requires `--execute`.
-- Cleanup only targets `storage/tmp` and stale `.tmp`/`.partial`/`.incomplete` cache artifacts in `storage/models`. It never touches `storage/uploads`, `storage/database`, active job files, or paths resolving through symlinks/junctions/reparse points.
-
-## Known Limitations
-
-These controls are **application-level safeguards** within the NEXUS backend process. They cannot prevent external applications on the host laptop from consuming RAM or `C:\` disk space, nor do they replace OS-level disk quotas or cgroups.
+- `ResourceGuard` and `WorkerManager` track backend RSS, NEXUS child PIDs, total process-tree RSS, peak job memory, and execution duration via `psutil`.
+- **Windows limitation**: Summing RSS across parent and child processes on Windows may double-count shared memory pages (DLLs and Python runtime binaries).
+- **Application-level scope**: Safeguards govern NEXUS processes only and cannot prevent external applications from consuming host RAM or disk space.

@@ -1,42 +1,69 @@
-# NEXUS Implementation Report — Phases 0, 1, and 2
+# NEXUS Implementation Report — Phases 0, 1, 2, 2.1, and 3
 
 ## A. Phase Completion Status
 
-| Phase | Status | Validation |
+| Phase | Actual Status | Validation |
 |---|---|---|
-| Phase 0 — Hardware Audit & Environment Initialization | Complete | `scripts/check_environment.py` generated `reports/environment_baseline.json`; isolated `.venv` created; 5/5 Phase 0 unit tests passed; `ruff` clean; footprint 91.36 MB (< 1 GB). |
-| Phase 1 — Resource Protection & System Infrastructure | Complete | `ResourceGuard`, `StorageManager`, `ModelManager`, `WorkerManager`, `logging.py`, `security.py`, `exceptions.py`, `check_storage.py`, `cleanup_cache.py` implemented; 6/6 Phase 1 unit tests passed (including simulated thresholds, timeouts, cancellation, spawn isolation, path/link escapes, and log rotation). |
-| Phase 2 — Backend & Database Architecture | Complete | Modular monolith FastAPI app, SQLite WAL + FK enforcement, Alembic `0001_initial_schema`, repositories, services, SQLite persistent job queue, recovery, and diagnostic handler implemented; 5/5 Phase 2 integration tests + live Uvicorn verification passed. |
+| Phase 0 — Hardware Audit & Environment Initialization | Complete | 5/5 unit tests passed; `check_environment.py` baseline recorded; `pip check` clean. |
+| Phase 1 — Resource Protection & System Infrastructure | Complete | 6/6 unit tests passed; `check_storage.py` & `cleanup_cache.py` verified. |
+| Phase 2 — Backend & Database Architecture | Complete | 5/5 integration tests passed; Alembic `0001_initial_schema` & diagnostic jobs verified. |
+| Phase 2.1 — Foundation Hardening & Regression Validation | Complete | 4/4 hardening tests passed (20 total); enforced 1 GB budget, separate drive checks, ADS/reserved name guards, process-tree RSS, and handler timeouts; SQLite backup `nexus_pre_phase2_1.db` verified (`90,112` bytes, `ok`). |
+| Phase 3 — Document Ingestion & Processing Engine | Complete | 7 new unit/integration tests passed (27 total passed, 0 failed, 0 skipped); Alembic `0002_document_ingestion_schema` verified; live `verify_document_ingestion.py` passed across PDF, DOCX, TXT, Markdown, duplicate rejection, malformed PDF rejection, reprocessing, and cleanup. |
 
-## B. Implemented Architecture
+## B. Foundation Hardening Summary
 
-- **Configuration & Security (`backend/app/core/`)**: `Settings` (`Pydantic Settings`) with localhost-only defaults (`127.0.0.1:8000`), project-scoped `HF_HOME` and `TORCH_HOME` (without modifying system-wide variables), path traversal and reparse-point/symlink validation (`security.py`), structured rotating JSON logging with secret redaction (`logging.py`), and typed `NexusError` hierarchy (`exceptions.py`).
-- **Resource Protection (`resource_guard.py`, `storage_manager.py`, `model_manager.py`, `worker_manager.py`)**: Evaluates `C:\` free space (20/18/15 GB), project storage (8/10 GB + 1 GB phase budget), RAM % (80%/90%) and physical RAM (< 2 GB), anticipated peak storage reservations, and 1-heavy-worker concurrency.
-- **Database & Migrations (`backend/app/database/`, `backend/migrations/`)**: Synchronous SQLAlchemy 2.x + SQLite with `PRAGMA foreign_keys=ON`, `PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=5000`, Alembic-managed schema (`knowledge_bases`, `sources`, `ingestion_jobs`), and typed repositories.
-- **Persistent Job Queue (`backend/app/jobs/`)**: SQLite-backed `PersistentJobQueue` with atomic job claiming, priority+FIFO ordering, strict state machine transitions, cooperative cancellation, bounded retries, idempotent startup recovery (`RUNNING -> INTERRUPTED`), and bounded `diagnostic` handler.
-- **REST API (`backend/app/api/`, `backend/app/services/`, `backend/app/main.py`)**: 19 versioned endpoints under `/api/v1`, OpenAPI `/docs`, correlation ID middleware, conservative localhost CORS, and sanitized error responses.
+See [PHASE_2_1_HARDENING_REPORT.md](PHASE_2_1_HARDENING_REPORT.md) for detailed findings and fixes covering: 1 GB budget enforcement, non-double-counting separate-drive checks, `audit_full_workspace()`, ADS & Windows reserved device name rejection, handler-specific timeouts, guaranteed reservation cleanup, process-tree RSS tracking, and `METADATA_ONLY` source separation.
 
-## C. Dependencies Installed (`.venv`)
+## C. Document Ingestion Architecture Summary
 
-- **Core**: `fastapi==0.165.0`, `uvicorn==0.54.0`, `pydantic==2.14.4`, `pydantic-settings==2.16.3`, `python-dotenv==1.2.4`, `psutil==7.2.2`, `SQLAlchemy==2.0.58`, `alembic==1.20.1`.
-- **Dev**: `pytest==8.4.2`, `httpx==0.29.0`, `ruff==0.17.6`.
-- **Virtual environment size**: `91.838 MB` (`0.090 GB`, 3,922 files).
+See [PHASE_3_INGESTION_REPORT.md](PHASE_3_INGESTION_REPORT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md), and [API_REFERENCE.md](API_REFERENCE.md).
 
-## D. Hardware & Storage Baseline Comparison
+## D. Database Report
 
-- **Initial C drive free storage**: `32.98 GB` (`shutil.disk_usage`)
-- **Final C drive free storage**: `32.828 GB` (`scripts/check_storage.py`)
-- **Total project directory footprint**: `92.938 MB` (`0.091 GB`) — within the `< 1 GB` Phase 0–2 target.
-- **Database size (`storage/database/`)**: `0.388 MB` (3 files including WAL/SHM).
-- **Log size (`storage/logs/`)**: `0.002 MB`.
-- **GPU detected**: `NVIDIA GeForce RTX 3050 4GB Laptop GPU` (`4096 MiB` total VRAM, `3965 MiB` free, driver `617.14`).
+- **Previous revision**: `0001_initial_schema`
+- **Current revision**: `0002_document_ingestion_schema` (head)
+- **New tables**: `content_units`, `chunks`, `chunk_content_units`
+- **Modified table**: `sources` (added `storage_verified`, `source_origin`, `page_count`, `content_unit_count`, `chunk_count`, `extracted_text_bytes`, `processing_version`, `extraction_completeness`, `ocr_required`, `ocr_pages_json`, `processing_warnings_json`, `processed_at`; backfilled `REGISTERED` -> `METADATA_ONLY`).
+- **Pre-migration SQLite backup**: `storage/backups/nexus_pre_phase2_1.db` (`90,112` bytes, `PRAGMA integrity_check`: `ok`).
 
-## E. Testing & Verification
+## E. Dependency & Tokenizer Report
 
-- **Automated tests**: `16 passed, 0 failed, 0 skipped` (`tests/unit/test_phase0_environment.py`, `tests/unit/test_phase1_resources.py`, `tests/integration/test_phase2_api_and_db.py`).
-- **Linter**: `ruff check backend scripts tests` passed with 0 errors.
-- **Live server verification**: Verified `uvicorn` on `http://127.0.0.1:8000` across `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/system/*`, `/docs`, KB CRUD, Source registration/deletion, `diagnostic` job completion, and job cancellation, followed by clean termination.
+- **Newly installed inside `.venv`** (`--no-cache-dir`): `PyMuPDF==1.28.2`, `python-docx==1.2.0` (`lxml==6.2.0`), `python-multipart==0.0.34`, `tokenizers==0.23.3` (`huggingface-hub==2.5.0`, `hf-xet==1.8.0`, `httpx2==2.16.2`, `httpcore2==2.16.2`, `filelock==4.3.2`, `fsspec==2026.9.0`, `PyYAML==6.0.4`, `tqdm==4.70.1`, `truststore==0.10.5`).
+- **Dependency check**: `pip check` -> `No broken requirements found.`
+- **Tokenizer artifact**: `storage/tokenizers/all-MiniLM-L6-v2/tokenizer.json` from `sentence-transformers/all-MiniLM-L6-v2` revision `c9745ed1d9f207416be6d2e6f8de32d1f16199bf` (`466,247` bytes, SHA-256 `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037`). **Zero AI model weights downloaded.**
 
-## F. Phase 3 Readiness
+## F. Hardware & Resource Measurements
 
-NEXUS is ready for **Phase 3 — Document Ingestion & Processing Engine**. All prerequisites (isolated `.venv`, `ResourceGuard`, `StorageManager`, `WorkerManager`, SQLite + Alembic schema, `PersistentJobQueue`, and `JobHandlerRegistry`) are in place and verified.
+| Metric | Before Phase 2.1 | After Phase 3 |
+|---|---:|---:|
+| `C:\` free storage | 32.619 GB | 32.491 GB |
+| Project drive free storage | 32.619 GB | 32.491 GB |
+| Total project footprint | 92.737 MB | 192.612 MB (0.1881 GB) |
+| Virtual environment (`.venv`) | 91.838 MB | 186.900 MB |
+| Database (`storage/database/`) | 0.086 MB | 3.810 MB (3 files incl. WAL) |
+| Backups (`storage/backups/`) | 0.086 MB | 0.086 MB |
+| Tokenizer (`storage/tokenizers/`) | 0.000 MB | 0.445 MB |
+| Uploads (`storage/uploads/`) | 0.000 MB | 0.000 MB (post-verification cleanup) |
+| Logs (`storage/logs/`) | 0.002 MB | 0.003 MB |
+| Available RAM | 4.735 GB | 4.706 GB (70.0% used) |
+| Peak process-tree RSS (live run) | — | 124.92 MB |
+
+## G. Verification Summary
+
+- **Automated tests**: `27 passed, 0 failed, 0 skipped` (`ruff check`: 0 errors; `pip check`: clean).
+- **Live ingestion verification (`scripts/verify_document_ingestion.py`)**:
+  - PDF (`1,464` B): `201` upload (`312.02 ms`), `COMPLETED` (`478.23 ms`), `2` units, `1` chunk (`40` tokens)
+  - DOCX (`36,833` B): `201` upload (`277.61 ms`), `COMPLETED` (`429.97 ms`), `3` units, `1` chunk (`19` tokens)
+  - TXT (`130` B): `201` upload (`216.21 ms`), `COMPLETED` (`425.01 ms`), `2` units, `1` chunk (`28` tokens)
+  - Markdown (`142` B): `201` upload (`211.01 ms`), `COMPLETED` (`418.34 ms`), `3` units, `1` chunk (`36` tokens)
+  - Duplicate upload: `409`; Malformed PDF: `400`; Reprocessing: `COMPLETED`; KB deletion: `204`.
+
+## H. Git Checkpoints
+
+- **Initial checkpoint**: `a4b9a5b` (tag `checkpoint-phases-0-2`)
+- **Phase 2.1 commit**: `7efc610` (`feat: harden NEXUS resource protection and backend foundation`)
+- **Phase 3 commit**: Recorded in git history on `main` (`feat: implement secure document ingestion and token-aware processing`)
+
+## I. Phase 4 Readiness Assessment
+
+NEXUS is **ready for Phase 4 — Embedding & Vector Intelligence Engine**: verified original uploads, normalized text, deterministic `<= 200`-token `all-MiniLM-L6-v2`-compatible chunks, full `ContentUnit` + `ChunkContentUnit` provenance, reprocessing, and resource-protected job execution are all operational and verified.

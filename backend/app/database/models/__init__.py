@@ -1,7 +1,16 @@
 """SQLAlchemy ORM models for NEXUS."""
 
+from backend.app.database.models.chunk import Chunk, ChunkContentUnit
+from backend.app.database.models.content_unit import ContentUnit
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.models.knowledge_base import KnowledgeBase
 from backend.app.database.models.source import Source
 
-__all__ = ["KnowledgeBase", "Source", "IngestionJob"]
+__all__ = [
+    "KnowledgeBase",
+    "Source",
+    "IngestionJob",
+    "ContentUnit",
+    "Chunk",
+    "ChunkContentUnit",
+]

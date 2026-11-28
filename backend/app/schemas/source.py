@@ -1,4 +1,4 @@
-"""Pydantic schemas for Source metadata registration and retrieval."""
+"""Pydantic schemas for Source metadata registration, upload, and retrieval."""
 
 from __future__ import annotations
 
@@ -51,6 +51,18 @@ class SourceResponse(BaseModel):
     file_size_bytes: int
     content_hash: str | None
     status: str
+    storage_verified: bool = False
+    source_origin: str = "METADATA_ONLY"
+    page_count: int | None = None
+    content_unit_count: int = 0
+    chunk_count: int = 0
+    extracted_text_bytes: int = 0
+    processing_version: str | None = None
+    extraction_completeness: str | None = None
+    ocr_required: bool = False
+    ocr_pages_json: list[int] | None = None
+    processing_warnings_json: list[str] | None = None
+    processed_at: datetime | None = None
     metadata_json: dict[str, Any]
     error_message: str | None
     created_at: datetime

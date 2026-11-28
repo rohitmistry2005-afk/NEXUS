@@ -24,7 +24,9 @@ from backend.app.core.worker_manager import (
     WorkerState,
 )
 from backend.app.database.models.ingestion_job import IngestionJob
+from backend.app.database.session import DatabaseManager
 from backend.app.jobs.handlers.diagnostic import DiagnosticJobHandler
+from backend.app.jobs.handlers.document_ingestion import DocumentIngestionJobHandler
 from backend.app.jobs.queue import JobStatus, PersistentJobQueue
 
 logger = get_logger("job_dispatcher")
@@ -79,9 +81,15 @@ class JobHandlerRegistry:
         return sorted(self._handlers.keys())
 
 
-def create_default_registry() -> JobHandlerRegistry:
+def create_default_registry(
+    *,
+    db: DatabaseManager | None = None,
+    settings: Settings | None = None,
+) -> JobHandlerRegistry:
     registry = JobHandlerRegistry()
     registry.register(DiagnosticJobHandler())
+    if db is not None and settings is not None:
+        registry.register(DocumentIngestionJobHandler(db=db, settings=settings))
     return registry
 
 

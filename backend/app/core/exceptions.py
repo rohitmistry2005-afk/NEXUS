@@ -97,3 +97,89 @@ class ValidationError(NexusError):
 class ServiceConflictError(NexusError):
     error_code = "SERVICE_CONFLICT"
     http_status = 409
+
+
+class UnsupportedDocumentTypeError(NexusError):
+    error_code = "UNSUPPORTED_DOCUMENT_TYPE"
+    http_status = 415
+
+
+class InvalidDocumentFormatError(NexusError):
+    error_code = "INVALID_DOCUMENT_FORMAT"
+    http_status = 400
+
+
+class DocumentTooLargeError(NexusError):
+    error_code = "DOCUMENT_TOO_LARGE"
+    http_status = 413
+
+
+class DocumentPageLimitExceededError(NexusError):
+    error_code = "DOCUMENT_PAGE_LIMIT_EXCEEDED"
+    http_status = 422
+
+
+class EmptyDocumentError(NexusError):
+    error_code = "EMPTY_DOCUMENT"
+    http_status = 400
+
+
+class UnsupportedEncodingError(NexusError):
+    error_code = "UNSUPPORTED_ENCODING"
+    http_status = 400
+
+
+class EncryptedDocumentError(NexusError):
+    error_code = "ENCRYPTED_DOCUMENT"
+    http_status = 400
+
+
+class UnsafeDocumentArchiveError(NexusError):
+    error_code = "UNSAFE_DOCUMENT_ARCHIVE"
+    http_status = 400
+
+
+class DuplicateDocumentError(NexusError):
+    error_code = "DUPLICATE_DOCUMENT"
+    http_status = 409
+
+
+class ExtractionLimitExceededError(NexusError):
+    error_code = "EXTRACTION_LIMIT_EXCEEDED"
+    http_status = 422
+
+
+class DocumentProcessingError(NexusError):
+    error_code = "DOCUMENT_PROCESSING_ERROR"
+    http_status = 422
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, details=details)
+        self.retryable = retryable
+
+
+class SourceFileMissingError(NexusError):
+    error_code = "SOURCE_FILE_MISSING"
+    http_status = 404
+
+
+class SourceIntegrityError(NexusError):
+    error_code = "SOURCE_INTEGRITY_ERROR"
+    http_status = 409
+
+
+class TokenizerUnavailableError(NexusError):
+    error_code = "TOKENIZER_UNAVAILABLE"
+    http_status = 503
+
+
+class ActiveIngestionConflictError(NexusError):
+    error_code = "ACTIVE_INGESTION_CONFLICT"
+    http_status = 409
+

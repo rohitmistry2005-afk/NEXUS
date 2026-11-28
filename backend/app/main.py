@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.app.api.router import api_v1_router
 from backend.app.core.config import Settings, get_settings
-from backend.app.core.exceptions import NexusError
+from backend.app.core.exceptions import DocumentTooLargeError, NexusError
 from backend.app.core.logging import (
     configure_logging,
     get_correlation_id,
@@ -30,10 +30,13 @@ from backend.app.core.resource_guard import ResourceGuard, ResourceProbe
 from backend.app.core.storage_manager import StorageManager
 from backend.app.core.worker_manager import WorkerManager
 from backend.app.database.session import DatabaseManager
+from backend.app.ingestion.upload_manager import UploadManager
 from backend.app.jobs.dispatcher import JobDispatcher, JobHandlerRegistry, create_default_registry
 from backend.app.jobs.queue import PersistentJobQueue
 from backend.app.jobs.recovery import recover_interrupted_jobs
 from backend.app.schemas.common import ErrorResponse
+from backend.app.services.content_service import ContentService
+from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
 from backend.app.services.knowledge_service import KnowledgeService
 from backend.app.services.source_service import SourceService
@@ -55,8 +58,11 @@ class AppContainer:
     job_queue: PersistentJobQueue
     job_registry: JobHandlerRegistry
     job_dispatcher: JobDispatcher
+    upload_manager: UploadManager
     knowledge_service: KnowledgeService
     source_service: SourceService
+    ingestion_service: IngestionService
+    content_service: ContentService
     job_service: JobService
     system_service: SystemService
 
@@ -73,7 +79,7 @@ def build_container(
     worker_manager = WorkerManager(settings, resource_guard)
     db = DatabaseManager(settings, database_url=database_url)
     job_queue = PersistentJobQueue(db)
-    job_registry = create_default_registry()
+    job_registry = create_default_registry(db=db, settings=settings)
     job_dispatcher = JobDispatcher(
         queue=job_queue,
         registry=job_registry,
@@ -81,8 +87,23 @@ def build_container(
         storage_manager=storage_manager,
         worker_manager=worker_manager,
     )
-    knowledge_service = KnowledgeService(db)
+    upload_manager = UploadManager(
+        settings=settings,
+        db=db,
+        storage_manager=storage_manager,
+        resource_guard=resource_guard,
+    )
+    knowledge_service = KnowledgeService(db, storage_manager=storage_manager)
     source_service = SourceService(db, storage_manager)
+    ingestion_service = IngestionService(
+        settings=settings,
+        db=db,
+        upload_manager=upload_manager,
+        queue=job_queue,
+        dispatcher=job_dispatcher,
+        resource_guard=resource_guard,
+    )
+    content_service = ContentService(db=db)
     job_service = JobService(
         db=db,
         queue=job_queue,
@@ -110,11 +131,81 @@ def build_container(
         job_queue=job_queue,
         job_registry=job_registry,
         job_dispatcher=job_dispatcher,
+        upload_manager=upload_manager,
         knowledge_service=knowledge_service,
         source_service=source_service,
+        ingestion_service=ingestion_service,
+        content_service=content_service,
         job_service=job_service,
         system_service=system_service,
     )
+
+
+class BoundedUploadMiddleware:
+    """ASGI middleware enforcing hard upload body size limits before Starlette spools forms."""
+
+    def __init__(self, app, *, upload_path: str, max_request_bytes: int) -> None:
+        self.app = app
+        self.upload_path = upload_path
+        self.max_request_bytes = max_request_bytes
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope.get("method") == "POST"
+            and scope.get("path") == self.upload_path
+        ):
+            headers = {k.lower(): v for k, v in scope.get("headers", [])}
+            raw_cl = headers.get(b"content-length")
+            if raw_cl is not None:
+                try:
+                    if int(raw_cl) > self.max_request_bytes:
+                        await self._send_413(send)
+                        return
+                except ValueError:
+                    pass
+
+            seen_bytes = 0
+
+            async def _bounded_receive():
+                nonlocal seen_bytes
+                message = await receive()
+                if message["type"] == "http.request":
+                    seen_bytes += len(message.get("body", b""))
+                    if seen_bytes > self.max_request_bytes:
+                        raise DocumentTooLargeError(
+                            "Multipart request body exceeds maximum upload limit.",
+                            details={"max_request_bytes": self.max_request_bytes},
+                        )
+                return message
+
+            try:
+                await self.app(scope, _bounded_receive, send)
+            except DocumentTooLargeError:
+                await self._send_413(send)
+            return
+
+        await self.app(scope, receive, send)
+
+    async def _send_413(self, send) -> None:
+        payload = ErrorResponse(
+            error_code="DOCUMENT_TOO_LARGE",
+            message="Multipart upload request exceeds maximum permitted size.",
+            details={"max_request_bytes": self.max_request_bytes},
+            correlation_id=get_correlation_id(),
+        ).model_dump_json()
+        body = payload.encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
 
 
 def create_app(
@@ -175,7 +266,7 @@ def create_app(
     app = FastAPI(
         title=f"{cfg.app_name} — Multimodal RAG Knowledge Intelligence Engine",
         version=cfg.app_version,
-        description="Foundational backend, resource protection, and persistent job queue API.",
+        description="Foundational backend, resource protection, job queue, and ingestion API.",
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
@@ -189,6 +280,13 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-Correlation-ID"],
+    )
+
+    max_upload_request_bytes = (cfg.max_pdf_size_mb + 2) * 1024 * 1024
+    app.add_middleware(
+        BoundedUploadMiddleware,
+        upload_path=f"{cfg.api_v1_prefix}/sources/upload",
+        max_request_bytes=max_upload_request_bytes,
     )
 
     @app.middleware("http")
