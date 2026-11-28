@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, Up
 
 from backend.app.api.dependencies import (
     get_content_service,
+    get_index_service,
     get_ingestion_service,
     get_source_service,
 )
@@ -23,7 +24,13 @@ from backend.app.schemas.ingestion import (
 )
 from backend.app.schemas.job import JobResponse
 from backend.app.schemas.source import SourceCreate, SourceResponse
+from backend.app.schemas.vector import (
+    EmbedJobResponse,
+    EmbedRequest,
+    SourceIndexStatusResponse,
+)
 from backend.app.services.content_service import ContentService
+from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.source_service import SourceService
 
@@ -215,3 +222,67 @@ def get_source_preview(
 ) -> SourcePreviewResponse:
     preview = content_service.get_source_preview(source_id=str(source_id), max_chars=max_chars)
     return SourcePreviewResponse(**preview)
+
+
+@router.post(
+    "/{source_id}/embed",
+    response_model=EmbedJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def embed_source(
+    source_id: UUID,
+    payload: EmbedRequest | None = None,
+    index_service: IndexService = Depends(get_index_service),
+) -> EmbedJobResponse:
+    req = payload or EmbedRequest()
+    job = index_service.queue_embedding(
+        source_id=str(source_id),
+        force_reindex=req.force_reindex,
+        priority=req.priority,
+    )
+    return EmbedJobResponse(
+        job_id=UUID(job.id),
+        source_id=UUID(str(job.source_id)),
+        knowledge_base_id=UUID(job.knowledge_base_id),
+        job_type=job.job_type,
+        status=job.status,
+        priority=job.priority,
+        content_generation=int((job.payload_json or {}).get("content_generation", 0)),
+        created_at=job.created_at,
+    )
+
+
+@router.post(
+    "/{source_id}/reindex",
+    response_model=EmbedJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def reindex_source(
+    source_id: UUID,
+    payload: EmbedRequest | None = None,
+    index_service: IndexService = Depends(get_index_service),
+) -> EmbedJobResponse:
+    req = payload or EmbedRequest(force_reindex=True)
+    job = index_service.queue_embedding(
+        source_id=str(source_id),
+        force_reindex=True,
+        priority=req.priority,
+    )
+    return EmbedJobResponse(
+        job_id=UUID(job.id),
+        source_id=UUID(str(job.source_id)),
+        knowledge_base_id=UUID(job.knowledge_base_id),
+        job_type=job.job_type,
+        status=job.status,
+        priority=job.priority,
+        content_generation=int((job.payload_json or {}).get("content_generation", 0)),
+        created_at=job.created_at,
+    )
+
+
+@router.get("/{source_id}/index-status", response_model=SourceIndexStatusResponse)
+def get_source_index_status(
+    source_id: UUID,
+    index_service: IndexService = Depends(get_index_service),
+) -> SourceIndexStatusResponse:
+    return SourceIndexStatusResponse(**index_service.get_source_index_status(str(source_id)))

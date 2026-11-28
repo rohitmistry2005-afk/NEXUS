@@ -1,0 +1,123 @@
+"""Pydantic schemas for Phase 4 embedding, vector inspection, and semantic search APIs."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class EmbedRequest(BaseModel):
+    force_reindex: bool = False
+    priority: int = Field(default=5, ge=1, le=10)
+
+
+class EmbedJobResponse(BaseModel):
+    job_id: UUID
+    source_id: UUID
+    knowledge_base_id: UUID
+    job_type: str
+    status: str
+    priority: int
+    content_generation: int
+    created_at: datetime
+
+
+class SourceIndexStatusResponse(BaseModel):
+    source_id: UUID
+    knowledge_base_id: UUID
+    source_status: str
+    source_content_generation: int
+    chunk_count: int
+    collection_name: str
+    model_version: str
+    index_status: str
+    active_indexed_generation: int
+    pending_indexed_generation: int | None = None
+    last_indexed_chunk_count: int
+    is_current_generation_indexed: bool
+    vector_counts: dict[str, int]
+    last_indexed_at: datetime | None = None
+    last_error: str | None = None
+
+
+class SemanticSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=50)
+    knowledge_base_id: UUID | None = None
+    source_ids: list[UUID] | None = None
+    file_types: list[str] | None = None
+    min_score: float | None = Field(default=None, ge=-1.0, le=1.0)
+
+
+class SemanticSearchHitResponse(BaseModel):
+    rank: int
+    score: float
+    chunk_id: UUID
+    source_id: UUID
+    knowledge_base_id: UUID
+    source_filename: str
+    media_type: str
+    file_extension: str
+    text: str
+    token_count: int
+    sequence_index: int
+    page_number: int | None = None
+    heading_path: list[str] = Field(default_factory=list)
+    normalized_start_offset: int
+    normalized_end_offset: int
+    content_generation: int
+    model_version: str
+    qdrant_point_id: str
+
+
+class SemanticSearchResponse(BaseModel):
+    query: str
+    top_k: int
+    total_results: int
+    total_candidates: int
+    filtered_stale_or_orphaned: int
+    model_version: str
+    collection_name: str
+    elapsed_ms: float
+    results: list[SemanticSearchHitResponse]
+
+
+class VectorStatsResponse(BaseModel):
+    qdrant: dict[str, Any]
+    sqlite_vector_references: dict[str, int]
+    registered_model_version: str
+    embedding_model_record: dict[str, Any] | None = None
+    model_runtime: dict[str, Any]
+
+
+class VectorHealthResponse(BaseModel):
+    healthy: bool
+    model_verified: bool
+    model_status: str
+    collection_name: str
+    qdrant_points_count: int
+    consistency: dict[str, Any]
+
+
+class VectorReconcileRequest(BaseModel):
+    dry_run: bool = False
+
+
+class VectorReconcileResponse(BaseModel):
+    healthy: bool
+    dry_run: bool
+    collection_name: str
+    qdrant_points_scanned: int
+    sqlite_published_refs: int
+    orphan_qdrant_points_detected: int
+    orphan_sqlite_refs_detected: int
+    missing_in_qdrant_count: int
+    pending_outbox_deletions: int
+    processed_outbox_events: int
+    deleted_qdrant_orphans: int
+    deleted_sqlite_orphans: int
+    repaired_index_states: int
+    checked_at_utc: str

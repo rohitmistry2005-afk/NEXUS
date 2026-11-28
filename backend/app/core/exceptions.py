@@ -183,3 +183,34 @@ class ActiveIngestionConflictError(NexusError):
     error_code = "ACTIVE_INGESTION_CONFLICT"
     http_status = 409
 
+
+class EmbeddingModelUnavailableError(NexusError):
+    error_code = "EMBEDDING_MODEL_UNAVAILABLE"
+    http_status = 503
+
+
+class EmbeddingGenerationError(NexusError):
+    error_code = "EMBEDDING_GENERATION_ERROR"
+    http_status = 422
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, details=details)
+        self.retryable = retryable
+
+
+class VectorStoreError(NexusError):
+    error_code = "VECTOR_STORE_ERROR"
+    http_status = 503
+
+
+class VectorConsistencyError(NexusError):
+    error_code = "VECTOR_CONSISTENCY_ERROR"
+    http_status = 409
+
+

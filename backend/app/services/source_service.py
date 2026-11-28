@@ -22,10 +22,16 @@ from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.content_repository import ContentRepository
 from backend.app.database.repositories.job_repository import JobRepository
 from backend.app.database.repositories.knowledge_repository import KnowledgeRepository
+from backend.app.database.repositories.lifecycle_repository import LifecycleRepository
 from backend.app.database.repositories.source_repository import SourceRepository
+from backend.app.database.repositories.vector_repository import (
+    SourceIndexStateRepository,
+    VectorReferenceRepository,
+)
 from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.contracts import SourceStatus
 from backend.app.ingestion.lifecycle import LifecycleEventType, LifecycleService
+from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 
 logger = get_logger("source_service")
 
@@ -42,6 +48,7 @@ class SourceService:
         job_repo: JobRepository | None = None,
         content_repo: ContentRepository | None = None,
         chunk_repo: ChunkRepository | None = None,
+        vector_store: QdrantLocalVectorStore | None = None,
     ) -> None:
         self._db = db
         self._storage = storage_manager
@@ -50,6 +57,10 @@ class SourceService:
         self._job_repo = job_repo or JobRepository()
         self._content_repo = content_repo or ContentRepository()
         self._chunk_repo = chunk_repo or ChunkRepository()
+        self._vector_store = vector_store
+        self._vec_repo = VectorReferenceRepository()
+        self._state_repo = SourceIndexStateRepository()
+        self._lifecycle_repo = LifecycleRepository()
 
     def register(
         self,
@@ -152,6 +163,7 @@ class SourceService:
         is_verified_upload = False
         kb_id = ""
 
+        vec_outbox_id: str | None = None
         with self._db.session_scope() as session:
             source = self._source_repo.get_by_id(session, source_id)
             if source is None:
@@ -173,6 +185,11 @@ class SourceService:
             rel_to_delete = source.relative_storage_path
             kb_id = source.knowledge_base_id
             prev_gen = source.content_generation
+            point_ids = self._vec_repo.mark_all_invalidated_for_source(session, source_id)
+            for idx_state in self._state_repo.list_by_source(session, source_id):
+                idx_state.index_status = "DELETING"
+                idx_state.updated_at = datetime.now(UTC)
+
             # Mark DELETING tombstone and persist outbox event before filesystem operations
             source.status = SourceStatus.DELETING.value
             source.updated_at = datetime.now(UTC)
@@ -184,6 +201,20 @@ class SourceService:
                 event_type=LifecycleEventType.SOURCE_DELETION_REQUESTED,
                 payload={"storage_verified": is_verified_upload},
             )
+            if point_ids:
+                vec_evt = LifecycleService().record_event(
+                    session,
+                    source_id=source.id,
+                    knowledge_base_id=kb_id,
+                    content_generation=prev_gen,
+                    event_type=LifecycleEventType.VECTOR_DELETION_REQUESTED,
+                    payload={
+                        "deleted_source_id": source.id,
+                        "point_ids": point_ids,
+                        "delete_all_for_source": True,
+                    },
+                )
+                vec_outbox_id = vec_evt.id
 
         # Delete physical uploaded file ONLY for server-verified uploads inside <kb_id>/<source_id>/
         if is_verified_upload and rel_to_delete:
@@ -212,10 +243,43 @@ class SourceService:
                         details={"source_id": source_id},
                     ) from exc
 
+        vector_cleaned = False
+        if self._vector_store is not None:
+            try:
+                if point_ids:
+                    self._vector_store.delete_points(point_ids)
+                self._vector_store.delete_by_source(source_id)
+                vector_cleaned = True
+            except Exception as exc:
+                logger.warning(
+                    "Vector cleanup deferred to outbox reconciliation during source deletion",
+                    extra={"extra_fields": {"source_id": source_id, "error": str(exc)}},
+                )
+
         with self._db.session_scope() as session:
             source = self._source_repo.get_by_id(session, source_id)
             if source is not None:
                 prev_gen = source.content_generation
+                if vector_cleaned and point_ids:
+                    self._vec_repo.delete_by_point_ids(
+                        session,
+                        collection_name=self._vector_store.collection_name,  # type: ignore[union-attr]
+                        point_ids=point_ids,
+                    )
+                    if vec_outbox_id is not None:
+                        for pending_evt in self._lifecycle_repo.list_pending(session, limit=200):
+                            if pending_evt.id == vec_outbox_id:
+                                self._lifecycle_repo.mark_completed(session, pending_evt)
+                                break
+                    LifecycleService().record_event(
+                        session,
+                        source_id=None,
+                        knowledge_base_id=kb_id,
+                        content_generation=prev_gen,
+                        event_type=LifecycleEventType.VECTOR_CLEANUP_COMPLETED,
+                        payload={"deleted_source_id": source_id, "point_count": len(point_ids)},
+                        status="COMPLETED",
+                    )
                 self._chunk_repo.delete_for_source(session, source_id)
                 self._content_repo.delete_for_source(session, source_id)
                 self._job_repo.delete_terminal_for_source(session, source_id)

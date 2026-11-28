@@ -104,6 +104,17 @@ class JobRepository:
         )
         return int(session.scalar(stmt) or 0)
 
+    def list_active_for_source(self, session: Session, source_id: str) -> list[IngestionJob]:
+        stmt = (
+            select(IngestionJob)
+            .where(
+                IngestionJob.source_id == source_id,
+                IngestionJob.status.in_(ACTIVE_JOB_STATUSES),
+            )
+            .order_by(IngestionJob.created_at.asc())
+        )
+        return list(session.scalars(stmt).all())
+
     def count_running(self, session: Session) -> int:
         stmt = (
             select(func.count())

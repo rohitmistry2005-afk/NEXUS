@@ -27,7 +27,10 @@ from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.session import DatabaseManager
 from backend.app.jobs.handlers.diagnostic import DiagnosticJobHandler
 from backend.app.jobs.handlers.document_ingestion import DocumentIngestionJobHandler
+from backend.app.jobs.handlers.text_embedding import TextEmbeddingJobHandler
 from backend.app.jobs.queue import JobStatus, PersistentJobQueue
+from backend.app.ml.text_encoder import TextEncoder
+from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 
 logger = get_logger("job_dispatcher")
 
@@ -86,15 +89,29 @@ def create_default_registry(
     db: DatabaseManager | None = None,
     settings: Settings | None = None,
     worker_manager: WorkerManager | None = None,
+    text_encoder: TextEncoder | None = None,
+    vector_store: QdrantLocalVectorStore | None = None,
 ) -> JobHandlerRegistry:
     registry = JobHandlerRegistry()
     registry.register(DiagnosticJobHandler())
     if db is not None and settings is not None:
         registry.register(
             DocumentIngestionJobHandler(
-                db=db, settings=settings, worker_manager=worker_manager
+                db=db,
+                settings=settings,
+                worker_manager=worker_manager,
+                vector_store=vector_store,
             )
         )
+        if text_encoder is not None and vector_store is not None:
+            registry.register(
+                TextEmbeddingJobHandler(
+                    db=db,
+                    settings=settings,
+                    text_encoder=text_encoder,
+                    vector_store=vector_store,
+                )
+            )
     return registry
 
 

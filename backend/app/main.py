@@ -34,13 +34,18 @@ from backend.app.ingestion.upload_manager import UploadManager
 from backend.app.jobs.dispatcher import JobDispatcher, JobHandlerRegistry, create_default_registry
 from backend.app.jobs.queue import PersistentJobQueue
 from backend.app.jobs.recovery import recover_interrupted_jobs
+from backend.app.ml.model_registry import register_default_models
+from backend.app.ml.text_encoder import TextEncoder
 from backend.app.schemas.common import ErrorResponse
 from backend.app.services.content_service import ContentService
+from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
 from backend.app.services.knowledge_service import KnowledgeService
+from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
 from backend.app.services.system_service import SystemService
+from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 
 logger = get_logger("main")
 
@@ -55,6 +60,8 @@ class AppContainer:
     model_manager: ModelManager
     worker_manager: WorkerManager
     db: DatabaseManager
+    text_encoder: TextEncoder
+    vector_store: QdrantLocalVectorStore
     job_queue: PersistentJobQueue
     job_registry: JobHandlerRegistry
     job_dispatcher: JobDispatcher
@@ -63,6 +70,8 @@ class AppContainer:
     source_service: SourceService
     ingestion_service: IngestionService
     content_service: ContentService
+    index_service: IndexService
+    search_service: SearchService
     job_service: JobService
     system_service: SystemService
 
@@ -76,11 +85,18 @@ def build_container(
     storage_manager = StorageManager(settings)
     resource_guard = ResourceGuard(settings, storage_manager, probe=probe)
     model_manager = ModelManager(settings, resource_guard, storage_manager)
+    register_default_models(model_manager, settings)
     worker_manager = WorkerManager(settings, resource_guard)
     db = DatabaseManager(settings, database_url=database_url)
+    text_encoder = TextEncoder(settings, model_manager)
+    vector_store = QdrantLocalVectorStore(settings)
     job_queue = PersistentJobQueue(db)
     job_registry = create_default_registry(
-        db=db, settings=settings, worker_manager=worker_manager
+        db=db,
+        settings=settings,
+        worker_manager=worker_manager,
+        text_encoder=text_encoder,
+        vector_store=vector_store,
     )
     job_dispatcher = JobDispatcher(
         queue=job_queue,
@@ -95,8 +111,10 @@ def build_container(
         storage_manager=storage_manager,
         resource_guard=resource_guard,
     )
-    knowledge_service = KnowledgeService(db, storage_manager=storage_manager)
-    source_service = SourceService(db, storage_manager)
+    knowledge_service = KnowledgeService(
+        db, storage_manager=storage_manager, vector_store=vector_store
+    )
+    source_service = SourceService(db, storage_manager, vector_store=vector_store)
     ingestion_service = IngestionService(
         settings=settings,
         db=db,
@@ -106,6 +124,21 @@ def build_container(
         resource_guard=resource_guard,
     )
     content_service = ContentService(db=db)
+    index_service = IndexService(
+        settings=settings,
+        db=db,
+        queue=job_queue,
+        dispatcher=job_dispatcher,
+        resource_guard=resource_guard,
+        model_manager=model_manager,
+        vector_store=vector_store,
+    )
+    search_service = SearchService(
+        settings=settings,
+        db=db,
+        text_encoder=text_encoder,
+        vector_store=vector_store,
+    )
     job_service = JobService(
         db=db,
         queue=job_queue,
@@ -130,6 +163,8 @@ def build_container(
         model_manager=model_manager,
         worker_manager=worker_manager,
         db=db,
+        text_encoder=text_encoder,
+        vector_store=vector_store,
         job_queue=job_queue,
         job_registry=job_registry,
         job_dispatcher=job_dispatcher,
@@ -138,6 +173,8 @@ def build_container(
         source_service=source_service,
         ingestion_service=ingestion_service,
         content_service=content_service,
+        index_service=index_service,
+        search_service=search_service,
         job_service=job_service,
         system_service=system_service,
     )
@@ -238,6 +275,8 @@ def create_app(
                 container.job_queue,
                 db=container.db,
                 storage_manager=container.storage_manager,
+                settings=cfg,
+                vector_store=container.vector_store,
             )
         else:
             logger.warning(
@@ -265,6 +304,7 @@ def create_app(
             logger.info("NEXUS backend shutting down")
             container.job_dispatcher.stop(timeout_seconds=5.0)
             container.model_manager.shutdown()
+            container.vector_store.close()
             container.db.dispose()
             shutdown_logging()
             logging.shutdown()

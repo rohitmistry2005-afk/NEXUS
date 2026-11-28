@@ -5,9 +5,11 @@ from __future__ import annotations
 from fastapi import Request
 
 from backend.app.services.content_service import ContentService
+from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
 from backend.app.services.knowledge_service import KnowledgeService
+from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
 from backend.app.services.system_service import SystemService
 
@@ -34,3 +36,11 @@ def get_ingestion_service(request: Request) -> IngestionService:
 
 def get_content_service(request: Request) -> ContentService:
     return request.app.state.container.content_service
+
+
+def get_index_service(request: Request) -> IndexService:
+    return request.app.state.container.index_service
+
+
+def get_search_service(request: Request) -> SearchService:
+    return request.app.state.container.search_service

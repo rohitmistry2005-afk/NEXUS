@@ -32,3 +32,12 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 
 ### Jobs
 - `POST /api/v1/jobs` (`202`), `GET /api/v1/jobs` (`200`), `GET /api/v1/jobs/{id}` (`200`), `POST /api/v1/jobs/{id}/cancel` (`200`).
+
+### Embedding, Vector Index & Semantic Search (Phase 4)
+- `POST /api/v1/sources/{id}/embed` (`202 Accepted`): Body `{"force_reindex": false, "priority": 5}`. Enqueues `text_embedding` job for committed chunks (`409` if uningested or active job exists; `503 EMBEDDING_MODEL_UNAVAILABLE` if local weights missing/unverified).
+- `POST /api/v1/sources/{id}/reindex` (`202 Accepted`): Forces re-embedding of the current committed `content_generation`.
+- `GET /api/v1/sources/{id}/index-status` (`200 OK`): Returns `SourceIndexStatusResponse` (`index_status`, `source_content_generation`, `active_indexed_generation`, `pending_indexed_generation`, `is_current_generation_indexed`, `vector_counts`).
+- `POST /api/v1/search/semantic` (`200 OK`): Body `{"query": "...", "top_k": 5, "knowledge_base_id": ..., "source_ids": [...], "file_types": [...], "min_score": ...}`. Returns ranked chunks hydrated from SQLite with provenance (`rank`, `score`, `chunk_id`, `source_id`, `source_filename`, `page_number`, `heading_path`, `text`, `content_generation`, `qdrant_point_id`).
+- `GET /api/v1/vectors/stats` (`200 OK`): Qdrant point/disk stats, SQLite `vector_references` status counts, DB `embedding_models` provenance, and runtime `ModelManager` state.
+- `GET /api/v1/vectors/health` (`200 OK`): Model verification + non-mutating SQLite ↔ Qdrant consistency audit.
+- `POST /api/v1/vectors/reconcile` (`200 OK`): Body `{"dry_run": false}`. Executes deletion outbox and repairs orphaned Qdrant points or stale SQLite references.

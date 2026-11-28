@@ -9,8 +9,10 @@ NEXUS is a local-first, resource-aware AI/ML knowledge intelligence engine built
 - **Phase 2**: Backend & Database Architecture (Complete)
 - **Phase 2.1**: Foundation Hardening & Regression Validation (Complete)
 - **Phase 3**: Document Ingestion & Processing Engine (Complete)
+- **Phase 3.1**: Ingestion Lifecycle Hardening & Indexing Preparation (Complete)
+- **Phase 4**: Embedding & Vector Intelligence Engine (Complete)
 
-Phases 4+ (embedding generation, vector databases/Qdrant, RAG/LLM inference, OCR, audio/video, knowledge graphs, and frontend) remain deferred and are not installed.
+Phases 5+ (RAG/LLM generation, OCR, audio/video, hybrid reranking, knowledge graphs, and frontend) remain deferred and are not installed.
 
 ## Supported Document Formats & Limits (Phase 3)
 
@@ -22,8 +24,9 @@ Phases 4+ (embedding generation, vector databases/Qdrant, RAG/LLM inference, OCR
 | Markdown | `.md`, `.markdown` | 5 MB | Structural line parser |
 
 - **Cumulative upload limit**: 200 MB (`NEXUS_MAX_CUMULATIVE_UPLOADS_MB`)
-- **Token-aware chunking**: 200 tokens target / 30 tokens overlap using `sentence-transformers/all-MiniLM-L6-v2` `tokenizer.json` (`tokenizers`, no model weights)
-- **Cumulative Phase 3 storage ceiling**: 1 GB enforced (`NEXUS_ENFORCE_PHASE_BUDGET=true`)
+- **Token-aware chunking**: 200 tokens target / 30 tokens overlap using `sentence-transformers/all-MiniLM-L6-v2` `tokenizer.json`
+- **Embedding & Vector Store (Phase 4)**: CPU-only `sentence-transformers/all-MiniLM-L6-v2` (384-d, Cosine, L2-normalized) + persistent local Qdrant (`storage/vectors/qdrant`, collection `nexus_text_v1`, `25,000`-vector policy cap)
+- **Cumulative Phase 4 storage ceiling**: 3.0 GB approved budget (`NEXUS_CURRENT_PHASE_BUDGET_GB=3.0`, overall project limit 10.0 GB)
 
 ## Environment Setup & Dependency Installation (Windows PowerShell)
 
@@ -31,17 +34,21 @@ Phases 4+ (embedding generation, vector databases/Qdrant, RAG/LLM inference, OCR
 # Activate existing virtual environment
 .\.venv\Scripts\Activate.ps1
 
-# Install locked dependencies (no cache)
-.\.venv\Scripts\python.exe -m pip install --no-cache-dir -c requirements/constraints.txt -r requirements/dev.txt -r requirements/document.txt
+# Install locked dependencies (no cache, CPU-only PyTorch)
+.\.venv\Scripts\python.exe -m pip install --no-cache-dir -c requirements/constraints.txt -r requirements/dev.txt -r requirements/document.txt -r requirements/embedding.txt
 
 # Verify dependency consistency
 .\.venv\Scripts\python.exe -m pip check
+
+# Download & SHA-256 verify pinned MiniLM embedding artifacts explicitly
+.\.venv\Scripts\python.exe scripts/download_embedding_model.py
+.\.venv\Scripts\python.exe scripts/verify_embedding_model.py
 ```
 
 ## Database Migrations & Startup
 
 ```powershell
-# Apply Alembic migrations (0001_initial_schema -> 0002_document_ingestion_schema)
+# Apply Alembic migrations (through 0004_embedding_and_vector_schema)
 .\.venv\Scripts\python.exe -m alembic upgrade head
 
 # Start localhost-only backend
@@ -57,6 +64,8 @@ Swagger / OpenAPI documentation: `http://127.0.0.1:8000/docs`.
 3. Trigger or re-trigger processing via `POST /api/v1/sources/{id}/ingest` or `POST /api/v1/sources/{id}/reprocess`.
 4. Poll job status via `GET /api/v1/jobs/{job_id}` and source processing state via `GET /api/v1/sources/{id}/processing`.
 5. Inspect extracted units and chunks via `GET /api/v1/sources/{id}/content`, `GET /api/v1/sources/{id}/chunks`, and `GET /api/v1/sources/{id}/preview`.
+6. Generate persistent CPU embeddings via `POST /api/v1/sources/{id}/embed` or `POST /api/v1/sources/{id}/reindex`, and inspect state via `GET /api/v1/sources/{id}/index-status`.
+7. Query semantic chunks via `POST /api/v1/search/semantic` and audit/reconcile vector health via `GET /api/v1/vectors/stats`, `GET /api/v1/vectors/health`, and `POST /api/v1/vectors/reconcile`.
 
 ## Testing & Audit Commands
 

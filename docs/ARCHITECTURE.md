@@ -1,4 +1,4 @@
-# NEXUS Architecture (Phases 0–3)
+# NEXUS Architecture (Phases 0–4)
 
 ## Overview
 
@@ -18,7 +18,16 @@ flowchart TD
     DocHandler --> ProcReg["ProcessorRegistry (PDF, DOCX, TXT, Markdown)"]
     ProcReg --> Norm["Conservative TextNormalizer (NFC)"]
     Norm --> Chunk["TokenAwareChunker (all-MiniLM-L6-v2 tokenizer.json)"]
-    Chunk --> DB["SQLite (knowledge_bases, sources, content_units, chunks, chunk_content_units, ingestion_jobs)"]
+    Chunk --> DB["SQLite (knowledge_bases, sources, content_units, chunks, chunk_content_units, lifecycle_events, ingestion_jobs)"]
+    Services --> IndexSvc["IndexService + TextEmbeddingJobHandler"]
+    IndexSvc --> Encoder["TextEncoder (CPU MiniLM-L6-v2, batch=8->1, L2 norm)"]
+    Encoder --> ModelMgr["ModelManager (Ref-counted Active Inference + Idle Evict)"]
+    IndexSvc --> Qdrant["QdrantLocalVectorStore (storage/vectors/qdrant, nexus_text_v1)"]
+    DB <--> Reconcile["VectorReconciliationService + LifecycleEvent Outbox"]
+    Reconcile <--> Qdrant
+    Services --> SearchSvc["SearchService + SemanticRetriever (SQLite Hydration)"]
+    SearchSvc --> Qdrant
+    SearchSvc --> DB
     Services --> Core["Core Protection (ResourceGuard, StorageManager, ModelManager)"]
 ```
 
@@ -40,6 +49,20 @@ flowchart TD
    - Startup recovery transitions stale `RUNNING` jobs to `INTERRUPTED` without blindly retrying unknown side effects.
    - Source deletion uses a `DELETING` tombstone, removes verified physical upload files inside `storage/uploads/<kb_id>/<source_id>/`, and cascades `ContentUnit`/`Chunk` cleanup.
 
-## Phase 4 Integration Boundary
+## Phase 3.1 + Phase 4 Embedding & Vector Architecture
 
-Phase 4 (Embedding & Vector Intelligence) will consume persisted `Chunk` rows (already bounded to `<= 200` `all-MiniLM-L6-v2` tokens with SHA-256 hashes and multi-unit provenance) and populate future `VectorReference` / vector index entries without modifying original documents or re-implementing chunking.
+1. **Controlled Model Lifecycle (`backend/app/ml/model_download.py`, `model_registry.py`, `core/model_manager.py`)**:
+   - Explicitly materializes only approved safetensors + config files for `sentence-transformers/all-MiniLM-L6-v2` (pinned revision `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`) under `storage/models/embeddings/all-MiniLM-L6-v2`, reusing verified `tokenizer.json` and enforcing offline `local_files_only=True` verification.
+   - `ModelManager.acquire_model()` reference-counts active inference so concurrent idle eviction never unloads in-flight transformer weights.
+2. **CPU Embedding & Validation (`backend/app/ml/text_encoder.py`, `embedding_validator.py`)**:
+   - Runs purely on CPU (`torch.inference_mode()`, 4 threads, `batch_size=8` with adaptive `batch_size=1` OOM fallback), applying attention-masked mean pooling and L2 unit normalization (`384`-d `float32`).
+   - Validates shape, finite numbers (`NaN`/`Inf` rejection), non-zero norms, and unit length before storage.
+3. **Persistent Single-Owner Qdrant Storage & Outbox Synchronization (`backend/app/vector/`)**:
+   - `QdrantLocalVectorStore` wraps `QdrantClient(path="storage/vectors/qdrant")` without external servers or Docker, managing collection `nexus_text_v1` (`384`-d Cosine) with a `25,000`-vector policy cap.
+   - Two-phase publish (`VectorReference` `PENDING` before Qdrant upsert -> `PUBLISHED` + `SourceIndexState` active generation update) plus `LifecycleEvent` outbox and `VectorReconciliationService` guarantee clean reprocessing invalidation, immediate deletion cleanup, and startup orphan healing.
+4. **Provenance-Hydrated Semantic Search (`backend/app/retrieval/semantic_search.py`)**:
+   - Over-fetches Qdrant candidates with metadata filters (`knowledge_base_id`, `source_ids`, `file_types`), joins SQLite `VectorReference`, `Chunk`, `Source`, and `SourceIndexState`, and rejects stale, uncommitted, or deleted generation hits.
+
+## Phase 5 Integration Boundary
+
+Phase 5 (Core RAG & Generation) will consume ranked, provenance-verified `Chunk` hits from `SemanticRetriever` without altering vector storage or re-embedding documents.

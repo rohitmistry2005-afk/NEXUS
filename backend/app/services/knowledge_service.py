@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from sqlalchemy.exc import IntegrityError
 
 from backend.app.core.exceptions import EntityNotFoundError, ServiceConflictError
@@ -12,6 +14,7 @@ from backend.app.database.repositories.knowledge_repository import KnowledgeRepo
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.session import DatabaseManager
 from backend.app.services.source_service import SourceService
+from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 
 
 class KnowledgeService:
@@ -24,12 +27,14 @@ class KnowledgeService:
         kb_repo: KnowledgeRepository | None = None,
         source_repo: SourceRepository | None = None,
         job_repo: JobRepository | None = None,
+        vector_store: QdrantLocalVectorStore | None = None,
     ) -> None:
         self._db = db
         self._storage = storage_manager
         self._kb_repo = kb_repo or KnowledgeRepository()
         self._source_repo = source_repo or SourceRepository()
         self._job_repo = job_repo or JobRepository()
+        self._vector_store = vector_store
 
     def create(self, *, name: str, description: str = "") -> KnowledgeBase:
         with self._db.session_scope() as session:
@@ -114,9 +119,15 @@ class KnowledgeService:
 
         # Delete each dependent source via SourceService so verified physical uploads are removed
         if source_ids and self._storage is not None:
-            src_service = SourceService(self._db, self._storage)
+            src_service = SourceService(
+                self._db, self._storage, vector_store=self._vector_store
+            )
             for sid in source_ids:
                 src_service.delete(sid)
+
+        if self._vector_store is not None:
+            with contextlib.suppress(Exception):
+                self._vector_store.delete_by_knowledge_base(kb_id)
 
         with self._db.session_scope() as session:
             kb = self._kb_repo.get_by_id(session, kb_id)

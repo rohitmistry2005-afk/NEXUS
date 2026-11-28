@@ -52,9 +52,10 @@ def _reading(**overrides) -> ResourceReading:
 
 
 def test_phase_budget_enforcement_and_separate_drive_checks(isolated_settings: Settings) -> None:
-    storage = StorageManager(isolated_settings)
+    budgeted = isolated_settings.model_copy(update={"current_phase_budget_gb": 1.0})
+    storage = StorageManager(budgeted)
     probe = FakeProbe(_reading(project_storage_gb=0.95))
-    guard = ResourceGuard(isolated_settings, storage, probe=probe)
+    guard = ResourceGuard(budgeted, storage, probe=probe)
 
     # Projected 0.95 + 0.10 = 1.05 GB > 1.0 GB current phase budget -> blocked (507)
     ev_over_budget = guard.evaluate(
@@ -96,7 +97,8 @@ def test_phase_budget_enforcement_and_separate_drive_checks(isolated_settings: S
 def test_concurrent_storage_reservations_and_workspace_audit(
     isolated_settings: Settings,
 ) -> None:
-    storage = StorageManager(isolated_settings)
+    budgeted = isolated_settings.model_copy(update={"current_phase_budget_gb": 1.0})
+    storage = StorageManager(budgeted)
     snap = storage.audit_full_workspace()
     assert snap.project_total_bytes >= 0
     summary = storage.get_usage_summary_by_category(force_refresh=False)

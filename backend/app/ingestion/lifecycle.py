@@ -83,6 +83,7 @@ class LifecycleService:
         content_generation: int,
         event_type: LifecycleEventType,
         payload: dict[str, Any] | None = None,
+        status: str = "PENDING",
     ) -> LifecycleEvent:
         return self._repo.create(
             session,
@@ -91,4 +92,5 @@ class LifecycleService:
             content_generation=content_generation,
             event_type=event_type.value,
             payload_json=payload or {},
+            status=status,
         )

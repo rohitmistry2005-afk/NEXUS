@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from backend.app.core.config import Settings
 from backend.app.core.logging import get_logger
 from backend.app.core.storage_manager import StorageManager
 from backend.app.database.models.source import Source
@@ -15,6 +16,8 @@ from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.contracts import SourceStatus
 from backend.app.ingestion.lifecycle import LifecycleEventType, LifecycleService
 from backend.app.jobs.queue import PersistentJobQueue
+from backend.app.vector.qdrant_store import QdrantLocalVectorStore
+from backend.app.vector.reconciliation import VectorReconciliationService
 
 logger = get_logger("job_recovery")
 
@@ -24,6 +27,8 @@ def recover_interrupted_jobs(
     *,
     db: DatabaseManager | None = None,
     storage_manager: StorageManager | None = None,
+    settings: Settings | None = None,
+    vector_store: QdrantLocalVectorStore | None = None,
 ) -> list[str]:
     """Reconcile stale RUNNING jobs and orphaned QUEUED/PROCESSING sources idempotently.
 
@@ -92,6 +97,17 @@ def recover_interrupted_jobs(
 
     if storage_manager is not None:
         storage_manager.cleanup_expired(dry_run=False, tmp_ttl_hours=24)
+
+    if settings is not None and vector_store is not None:
+        try:
+            VectorReconciliationService(settings, target_db, vector_store).reconcile(
+                dry_run=False
+            )
+        except Exception as exc:
+            logger.warning(
+                "Startup vector reconciliation skipped or failed",
+                extra={"extra_fields": {"error": str(exc)}},
+            )
 
     if recovered_ids or reconciled_sources:
         logger.warning(

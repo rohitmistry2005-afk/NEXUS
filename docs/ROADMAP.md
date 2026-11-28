@@ -9,8 +9,8 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 2 | Backend & Database Architecture | Complete (Validated) |
 | Phase 2.1 | Foundation Hardening & Regression Validation | Complete |
 | Phase 3 | Document Ingestion & Processing | Complete (Validated) |
-| Phase 3.1 | Ingestion Lifecycle Hardening & Indexing Preparation | Complete |
-| Phase 4 | Embedding & Vector Intelligence | Pending |
+| Phase 3.1 | Ingestion Lifecycle Hardening & Indexing Preparation | Complete (Validated) |
+| Phase 4 | Embedding & Vector Intelligence | Complete (Validated) |
 | Phase 5 | Core RAG & Generation | Pending |
 | Phase 6 | OCR & Visual Intelligence | Pending |
 | Phase 7 | Structured Data & Table Intelligence | Pending |
@@ -25,9 +25,11 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 16 | Full-Stack Integration, Security & Testing | Pending |
 | Phase 17 | Documentation & Deployment | Pending |
 
-## Current Scope (Phases 0–2)
+## Current Scope (Phases 0–4)
 
-The current milestone strictly implements:
+Completed milestones:
 1. **Phase 0**: Hardware audit, isolated `.venv`, minimal dependency pinning, environment configuration.
-2. **Phase 1**: Application-level `ResourceGuard`, `StorageManager`, `ModelManager` (lifecycle & test doubles only), `WorkerManager`, structured logging, and exceptions.
-3. **Phase 2**: Localhost-only FastAPI modular monolith, SQLite + SQLAlchemy 2.x + Alembic migrations, repositories, services, and SQLite-backed persistent job queue.
+2. **Phase 1**: Application-level `ResourceGuard`, `StorageManager`, `ModelManager` (lifecycle & ref-counted eviction), `WorkerManager`, structured logging, and exceptions.
+3. **Phase 2 / 2.1**: Localhost-only FastAPI modular monolith, SQLite WAL + Alembic migrations (`0001`), repositories, services, hardened security & storage quotas, and persistent job queue.
+4. **Phase 3 / 3.1**: Multi-format document ingestion (PDF, DOCX, TXT, Markdown), token-aware chunking, deterministic UUIDv5 chunk identity, content generations, persistent `LifecycleEvent` outbox, and orphan startup recovery.
+5. **Phase 4**: CPU-only `sentence-transformers/all-MiniLM-L6-v2` embeddings (384-d, Cosine), persistent local Qdrant storage (`nexus_text_v1`), two-phase publish consistency, reconciliation, and provenance-hydrated semantic search (`/api/v1/search/semantic`).

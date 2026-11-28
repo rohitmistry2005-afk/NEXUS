@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +25,10 @@ from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.content_repository import ContentRepository
 from backend.app.database.repositories.source_repository import SourceRepository
+from backend.app.database.repositories.vector_repository import (
+    SourceIndexStateRepository,
+    VectorReferenceRepository,
+)
 from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.chunking import TokenAwareChunker
 from backend.app.ingestion.contracts import (
@@ -44,6 +49,8 @@ from backend.app.ingestion.processor_registry import (
 )
 from backend.app.ingestion.processors.base import ProcessorContext
 from backend.app.ingestion.tokenizer_manager import TokenizerManager
+from backend.app.vector.qdrant_store import QdrantLocalVectorStore
+from backend.app.vector.reconciliation import VectorReconciliationService
 
 PROCESSING_VERSION = "phase3.1-v1.1"
 
@@ -121,6 +128,7 @@ class DocumentIngestionJobHandler:
         content_repo: ContentRepository | None = None,
         chunk_repo: ChunkRepository | None = None,
         lifecycle_service: LifecycleService | None = None,
+        vector_store: QdrantLocalVectorStore | None = None,
     ) -> None:
         self._db = db
         self._settings = settings
@@ -131,6 +139,9 @@ class DocumentIngestionJobHandler:
         self._content_repo = content_repo or ContentRepository()
         self._chunk_repo = chunk_repo or ChunkRepository()
         self._lifecycle = lifecycle_service or LifecycleService()
+        self._vector_store = vector_store
+        self._vec_repo = VectorReferenceRepository()
+        self._state_repo = SourceIndexStateRepository()
 
     def timeout_seconds(self, settings: Settings) -> int:
         return min(
@@ -338,7 +349,25 @@ class DocumentIngestionJobHandler:
                 for u in extraction.units
             ]
 
+            stale_point_ids: list[str] = []
             with self._db.session_scope() as session:
+                existing_refs = self._vec_repo.list_for_source(session, source_id)
+                stale_point_ids = [r.qdrant_point_id for r in existing_refs if r.qdrant_point_id]
+                self._state_repo.mark_invalidated_for_source(session, source_id)
+                if stale_point_ids:
+                    self._lifecycle.record_event(
+                        session,
+                        source_id=source_id,
+                        knowledge_base_id=kb_id,
+                        content_generation=target_generation,
+                        event_type=LifecycleEventType.VECTOR_DELETION_REQUESTED,
+                        payload={
+                            "point_ids": stale_point_ids,
+                            "reason": "source_reprocessed",
+                            "new_generation": target_generation,
+                        },
+                    )
+
                 seq_to_unit_id = self._content_repo.replace_for_source(
                     session, source_id=source_id, units=unit_models
                 )
@@ -456,6 +485,13 @@ class DocumentIngestionJobHandler:
                             "chunking_config_hash": cfg_hash,
                         },
                     )
+
+            if stale_point_ids and self._vector_store is not None:
+                # Deferred cleanup remains recorded in LifecycleEvent outbox for reconciliation
+                with contextlib.suppress(Exception):
+                    VectorReconciliationService(
+                        self._settings, self._db, self._vector_store
+                    ).process_outbox_cleanups()
 
             _report_pct(95)
             return {

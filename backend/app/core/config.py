@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     c_drive_critical_free_gb: float = Field(default=15.0, gt=0.0)
     project_storage_warn_gb: float = Field(default=8.0, gt=0.0)
     project_storage_max_gb: float = Field(default=10.0, gt=0.0)
-    current_phase_budget_gb: float = Field(default=1.0, gt=0.0)
+    current_phase_budget_gb: float = Field(default=3.0, gt=0.0)
     enforce_phase_budget: bool = True
     ram_warn_percent: float = Field(default=80.0, gt=0.0, lt=100.0)
     ram_critical_percent: float = Field(default=90.0, gt=0.0, le=100.0)
@@ -111,6 +111,21 @@ class Settings(BaseSettings):
     expected_tokenizer_sha256: str = (
         "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
     )
+    vectors_dir: Path = Path("storage/vectors/qdrant")
+    qdrant_collection_name: str = "nexus_text_v1"
+    qdrant_max_vectors_policy: int = Field(default=25000, ge=100, le=1000000)
+    embedding_model_id: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_model_name: str = "all-MiniLM-L6-v2"
+    embedding_model_revision: str = "c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+    embedding_model_version: str = "all-MiniLM-L6-v2@c9745ed1d9f2"
+    embedding_dimension: int = 384
+    embedding_max_sequence_length: int = 256
+    embedding_batch_size: int = Field(default=8, ge=1, le=64)
+    embedding_torch_num_threads: int = Field(default=4, ge=1, le=16)
+    embedding_default_chunk_limit_per_job: int = Field(default=1000, ge=1, le=100000)
+    semantic_search_default_top_k: int = Field(default=5, ge=1, le=50)
+    semantic_search_max_top_k: int = Field(default=50, ge=1, le=100)
+    semantic_search_candidate_multiplier: int = Field(default=4, ge=1, le=10)
     docx_max_entries: int = Field(default=2000, ge=10, le=20000)
     docx_max_uncompressed_bytes: int = Field(default=100 * 1024 * 1024, ge=1024 * 1024)
     docx_max_entry_bytes: int = Field(default=25 * 1024 * 1024, ge=1024 * 1024)
@@ -132,6 +147,7 @@ class Settings(BaseSettings):
                 ("processed_dir", self.resolved_processed_dir),
                 ("model_cache_dir", self.resolved_model_cache_dir),
                 ("tokenizer_dir", self.resolved_tokenizer_dir),
+                ("vectors_dir", self.resolved_vectors_dir),
                 ("backup_dir", self.resolved_backup_dir),
                 ("tmp_dir", self.resolved_tmp_dir),
                 ("log_dir", self.resolved_log_dir),
@@ -180,6 +196,10 @@ class Settings(BaseSettings):
         return self.resolve_path(self.tokenizer_dir)
 
     @property
+    def resolved_vectors_dir(self) -> Path:
+        return self.resolve_path(self.vectors_dir)
+
+    @property
     def resolved_backup_dir(self) -> Path:
         return self.resolve_path(self.backup_dir)
 
@@ -214,6 +234,7 @@ class Settings(BaseSettings):
             self.resolved_processed_dir,
             self.resolved_model_cache_dir,
             self.resolved_tokenizer_dir,
+            self.resolved_vectors_dir,
             self.resolved_backup_dir,
             self.resolved_tmp_dir,
             self.resolved_tmp_dir / "uploads",
