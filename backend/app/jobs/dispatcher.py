@@ -6,9 +6,11 @@ import threading
 import time
 from typing import Any, Protocol
 
+from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
     ConcurrencyLimitError,
     JobCancellationError,
+    NexusError,
     ResourceLimitError,
     ValidationError,
 )
@@ -32,6 +34,9 @@ class JobHandler(Protocol):
     job_type: str
     is_heavy: bool
     is_storage_intensive: bool
+
+    def timeout_seconds(self, settings: Settings) -> int:
+        ...
 
     def estimate_peak_storage_bytes(self, payload: dict[str, Any]) -> int:
         ...
@@ -164,6 +169,8 @@ class JobDispatcher:
             return False
 
         peak_bytes = handler.estimate_peak_storage_bytes(job.payload_json or {})
+        job_timeout = handler.timeout_seconds(self._workers._settings)
+        exc_retryable_flag: list[bool] = [False]
 
         def _task(ctx: WorkerExecutionContext) -> dict[str, Any]:
             # Sync cooperative cancellation from DB on heartbeat
@@ -176,7 +183,11 @@ class JobDispatcher:
                     ctx.cancellation_token.raise_if_cancelled()
 
             ctx.heartbeat = _db_aware_heartbeat  # type: ignore[method-assign]
-            return handler.execute(job, ctx, self._storage, self._resource_guard)
+            try:
+                return handler.execute(job, ctx, self._storage, self._resource_guard)
+            except NexusError as exc:
+                exc_retryable_flag[0] = bool(getattr(exc, "retryable", False))
+                raise
 
         def _on_progress(pct: int) -> None:
             try:
@@ -190,6 +201,7 @@ class JobDispatcher:
         def _on_complete(worker: TrackedWorker) -> None:
             with self._active_lock:
                 self._running_job_ids.discard(job.id)
+            self._storage.unregister_active_job(job.id)
             try:
                 if worker.state == WorkerState.COMPLETED:
                     self._queue.mark_completed(job.id, result=worker.result)
@@ -209,7 +221,9 @@ class JobDispatcher:
                         retryable=False,
                     )
                 else:
-                    retryable = bool((job.payload_json or {}).get("retryable", False))
+                    retryable = bool((job.payload_json or {}).get("retryable", False)) or (
+                        exc_retryable_flag[0]
+                    )
                     self._queue.mark_failed(
                         job.id,
                         error_message=worker.error or "Job execution failed.",
@@ -234,6 +248,7 @@ class JobDispatcher:
                 is_heavy=handler.is_heavy,
                 is_storage_intensive=handler.is_storage_intensive,
                 estimated_peak_storage_bytes=peak_bytes,
+                timeout_seconds=job_timeout,
                 progress_cb=_on_progress,
                 on_complete_cb=_on_complete,
             )

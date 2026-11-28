@@ -10,6 +10,7 @@ class NexusError(Exception):
 
     error_code: str = "NEXUS_ERROR"
     http_status: int = 500
+    retryable: bool = False
 
     def __init__(
         self,

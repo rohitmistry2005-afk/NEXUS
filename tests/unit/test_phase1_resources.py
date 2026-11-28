@@ -105,18 +105,20 @@ def test_resource_guard_thresholds_and_precedence(isolated_settings: Settings) -
     assert ev_ram_crit.state == ResourceState.CRITICAL
     assert ev_ram_crit.cancellation_recommended is True
 
-    # Project storage >= 8 GB warning, >= 10 GB blocked
+    # Project storage >= 8 GB warning, >= 10 GB blocked (tested with phase budget disabled)
+    isolated_settings.enforce_phase_budget = False
     probe.reading = _healthy_reading(project_storage_gb=8.5)
     assert guard.evaluate().state == ResourceState.WARNING
     probe.reading = _healthy_reading(project_storage_gb=10.1)
     ev_proj_max = guard.evaluate()
     assert ev_proj_max.state == ResourceState.RESTRICTED
     assert ev_proj_max.allowed is False
+    isolated_settings.enforce_phase_budget = True
 
 
 def test_peak_storage_reservation_and_concurrency(isolated_settings: Settings) -> None:
     storage = StorageManager(isolated_settings)
-    probe = FakeProbe(_healthy_reading(c_drive_free_gb=25.0, project_storage_gb=1.0))
+    probe = FakeProbe(_healthy_reading(c_drive_free_gb=25.0, project_storage_gb=0.2))
     guard = ResourceGuard(isolated_settings, storage, probe=probe)
 
     # Anticipated peak consumption of 9.5 GB pushes projected C free to 15.5 GB (< 18 GB)

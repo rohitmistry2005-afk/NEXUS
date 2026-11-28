@@ -6,6 +6,7 @@ import hashlib
 import time
 from typing import Any
 
+from backend.app.core.config import Settings
 from backend.app.core.resource_guard import ResourceGuard
 from backend.app.core.storage_manager import StorageManager
 from backend.app.core.worker_manager import WorkerExecutionContext
@@ -18,6 +19,9 @@ class DiagnosticJobHandler:
     job_type = "diagnostic"
     is_heavy = True
     is_storage_intensive = False
+
+    def timeout_seconds(self, settings: Settings) -> int:
+        return settings.default_job_timeout_seconds
 
     def estimate_peak_storage_bytes(self, payload: dict[str, Any]) -> int:
         # Tiny transient probe file only

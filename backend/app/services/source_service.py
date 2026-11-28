@@ -88,7 +88,7 @@ class SourceService:
                     file_extension=ext,
                     file_size_bytes=file_size_bytes,
                     content_hash=content_hash,
-                    status="REGISTERED",
+                    status="METADATA_ONLY",
                     metadata_json=metadata_json or {},
                 )
             except IntegrityError as exc:

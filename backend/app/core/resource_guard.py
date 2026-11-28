@@ -52,6 +52,7 @@ class ResourceReading:
     project_drive_free_gb: float
     project_storage_gb: float
     reserved_storage_gb: float
+    same_volume_as_c_drive: bool = True
     gpu_available: bool = False
     gpu_name: str | None = None
     gpu_vram_total_mib: float | None = None
@@ -124,6 +125,8 @@ class SystemResourceProbe:
         cpu_pct = float(psutil.cpu_percent(interval=None))
         snapshot = self._storage.get_snapshot(force_refresh=force_refresh)
         gpu = self._poll_gpu()
+        proj_anchor = self._settings.project_root.resolve().anchor.upper()
+        same_volume = os.name == "nt" and proj_anchor == "C:\\"
 
         return ResourceReading(
             captured_at_utc=datetime.now(UTC).isoformat(),
@@ -139,6 +142,7 @@ class SystemResourceProbe:
             project_drive_free_gb=round(snapshot.project_drive_free_bytes / BYTES_PER_GB, 3),
             project_storage_gb=round(snapshot.project_total_bytes / BYTES_PER_GB, 4),
             reserved_storage_gb=round(snapshot.reserved_bytes / BYTES_PER_GB, 4),
+            same_volume_as_c_drive=same_volume,
             gpu_available=bool(gpu.get("gpu_available", False)),
             gpu_name=gpu.get("gpu_name"),
             gpu_vram_total_mib=gpu.get("gpu_vram_total_mib"),
@@ -208,6 +212,7 @@ class ResourceEvaluation:
                     "ram_used_percent": self.reading.ram_used_percent,
                     "c_drive_free_gb": self.reading.c_drive_free_gb,
                     "project_drive_free_gb": self.reading.project_drive_free_gb,
+                    "same_volume_as_c_drive": self.reading.same_volume_as_c_drive,
                     "project_storage_gb": self.reading.project_storage_gb,
                     "reserved_storage_gb": self.reading.reserved_storage_gb,
                     "gpu_available": self.reading.gpu_available,
@@ -297,6 +302,7 @@ class ResourceGuard:
         warnings: list[str] = []
 
         # 1. C drive free-space evaluation (including anticipated peak consumption)
+        #    When project_root is on C:\, avoid double-counting peak_gb across both checks.
         if reading.c_drive_free_gb is not None:
             projected_c_free = reading.c_drive_free_gb - peak_gb
             if projected_c_free < self._settings.c_drive_critical_free_gb:
@@ -348,6 +354,40 @@ class ResourceGuard:
                     )
                 )
 
+        # 1b. Independent project drive evaluation when project resides on a separate volume
+        if not reading.same_volume_as_c_drive:
+            projected_proj_drive_free = reading.project_drive_free_gb - peak_gb
+            if projected_proj_drive_free < self._settings.c_drive_critical_free_gb:
+                decisions.append(
+                    ResourceDecision(
+                        allowed=not (is_heavy or is_storage_intensive),
+                        state=ResourceState.CRITICAL,
+                        reason_code="PROJECT_DRIVE_CRITICAL_FREE_SPACE",
+                        explanation=(
+                            f"Projected project drive free space ({projected_proj_drive_free:.2f} "
+                            "GB) is below critical threshold "
+                            f"({self._settings.c_drive_critical_free_gb:.1f} GB)."
+                        ),
+                        cancellation_recommended=True,
+                        http_status_on_block=507,
+                    )
+                )
+            elif projected_proj_drive_free < self._settings.c_drive_block_free_gb:
+                blocked = is_storage_intensive or is_heavy or is_optional_download
+                decisions.append(
+                    ResourceDecision(
+                        allowed=not blocked,
+                        state=ResourceState.RESTRICTED,
+                        reason_code="PROJECT_DRIVE_LOW_FREE_SPACE",
+                        explanation=(
+                            f"Projected project drive free space ({projected_proj_drive_free:.2f} "
+                            "GB) is below storage-intensive limit "
+                            f"({self._settings.c_drive_block_free_gb:.1f} GB)."
+                        ),
+                        http_status_on_block=507,
+                    )
+                )
+
         # 2. Project total storage evaluation (actual + reserved + anticipated peak)
         projected_project_gb = (
             reading.project_storage_gb + reading.reserved_storage_gb + peak_gb
@@ -362,6 +402,19 @@ class ResourceGuard:
                     explanation=(
                         f"Projected project storage ({projected_project_gb:.3f} GB) exceeds "
                         f"maximum allocation ({self._settings.project_storage_max_gb:.1f} GB)."
+                    ),
+                    http_status_on_block=507,
+                )
+            )
+        elif phase_budget_exceeded and self._settings.enforce_phase_budget:
+            decisions.append(
+                ResourceDecision(
+                    allowed=False,
+                    state=ResourceState.RESTRICTED,
+                    reason_code="PHASE_STORAGE_BUDGET_EXCEEDED",
+                    explanation=(
+                        f"Projected project storage ({projected_project_gb:.3f} GB) exceeds "
+                        f"current phase budget ({self._settings.current_phase_budget_gb:.2f} GB)."
                     ),
                     http_status_on_block=507,
                 )
@@ -555,6 +608,7 @@ class ResourceGuard:
         report = ev.to_dict()
         with self._lock:
             report["recent_events"] = list(self._recent_events[-10:])
+        report["process_tree"] = get_process_tree_metrics()
         report["thresholds"] = {
             "c_drive_warn_free_gb": self._settings.c_drive_warn_free_gb,
             "c_drive_block_free_gb": self._settings.c_drive_block_free_gb,
@@ -562,6 +616,7 @@ class ResourceGuard:
             "project_storage_warn_gb": self._settings.project_storage_warn_gb,
             "project_storage_max_gb": self._settings.project_storage_max_gb,
             "current_phase_budget_gb": self._settings.current_phase_budget_gb,
+            "enforce_phase_budget": self._settings.enforce_phase_budget,
             "ram_warn_percent": self._settings.ram_warn_percent,
             "ram_critical_percent": self._settings.ram_critical_percent,
             "min_available_ram_gb": self._settings.min_available_ram_gb,
@@ -574,3 +629,48 @@ def get_os_process_memory_mb() -> float:
     """Return current process RSS memory in megabytes."""
     proc = psutil.Process(os.getpid())
     return round(proc.memory_info().rss / (1024 * 1024), 2)
+
+
+def get_process_tree_metrics(tracked_child_pids: set[int] | None = None) -> dict[str, Any]:
+    """Measure backend process RSS, NEXUS-owned child RSS, and process-tree totals.
+
+    Limitation: On Windows, summing RSS across parent and child processes may double-count
+    shared memory pages (such as loaded system DLLs and Python interpreter binaries).
+    """
+    parent_proc = psutil.Process(os.getpid())
+    try:
+        parent_rss_bytes = parent_proc.memory_info().rss
+    except psutil.Error:
+        parent_rss_bytes = 0
+
+    child_map: dict[int, int] = {}
+    try:
+        for child in parent_proc.children(recursive=True):
+            try:
+                child_map[child.pid] = child.memory_info().rss
+            except psutil.Error:
+                continue
+    except psutil.Error:
+        pass
+
+    for pid in tracked_child_pids or ():
+        if pid not in child_map and pid != parent_proc.pid:
+            try:
+                child_map[pid] = psutil.Process(pid).memory_info().rss
+            except psutil.Error:
+                continue
+
+    children_rss_bytes = sum(child_map.values())
+    total_tree_rss_bytes = parent_rss_bytes + children_rss_bytes
+    mb = 1024 * 1024
+    return {
+        "backend_pid": parent_proc.pid,
+        "backend_rss_mb": round(parent_rss_bytes / mb, 2),
+        "child_process_count": len(child_map),
+        "child_pids": sorted(child_map.keys()),
+        "children_rss_mb": round(children_rss_bytes / mb, 2),
+        "total_process_tree_rss_mb": round(total_tree_rss_bytes / mb, 2),
+        "measurement_note": (
+            "Windows RSS sums across parent and child processes may double-count shared pages."
+        ),
+    }

@@ -27,6 +27,8 @@ storage/database/*.sqlite*
 storage/uploads/*
 storage/processed/*
 storage/models/*
+storage/backups/*
+storage/tokenizers/*
 storage/tmp/*
 storage/logs/*
 !storage/**/.gitkeep

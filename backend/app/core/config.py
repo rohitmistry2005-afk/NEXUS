@@ -7,8 +7,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from backend.app.core.exceptions import ConfigurationError
 
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -40,11 +42,14 @@ class Settings(BaseSettings):
 
     # Project root & project-owned directories
     project_root: Path = Field(default=DEFAULT_PROJECT_ROOT)
+    allow_external_storage_roots: bool = False
     storage_dir: Path = Field(default=Path("storage"))
     database_path: Path = Field(default=Path("storage/database/nexus.db"))
     uploads_dir: Path = Field(default=Path("storage/uploads"))
     processed_dir: Path = Field(default=Path("storage/processed"))
     model_cache_dir: Path = Field(default=Path("storage/models"))
+    tokenizer_dir: Path = Field(default=Path("storage/tokenizers"))
+    backup_dir: Path = Field(default=Path("storage/backups"))
     tmp_dir: Path = Field(default=Path("storage/tmp"))
     log_dir: Path = Field(default=Path("storage/logs"))
 
@@ -69,6 +74,7 @@ class Settings(BaseSettings):
     project_storage_warn_gb: float = Field(default=8.0, gt=0.0)
     project_storage_max_gb: float = Field(default=10.0, gt=0.0)
     current_phase_budget_gb: float = Field(default=1.0, gt=0.0)
+    enforce_phase_budget: bool = True
     ram_warn_percent: float = Field(default=80.0, gt=0.0, lt=100.0)
     ram_critical_percent: float = Field(default=90.0, gt=0.0, le=100.0)
     min_available_ram_gb: float = Field(default=2.0, gt=0.0)
@@ -80,15 +86,62 @@ class Settings(BaseSettings):
     max_log_storage_mb: int = Field(default=50, ge=1, le=1024)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
-    # Job processing limits
+    # Job processing & ingestion limits
     default_job_timeout_seconds: int = Field(default=60, ge=1, le=3600)
+    document_ingestion_timeout_seconds: int = Field(default=300, ge=10, le=900)
+    max_document_ingestion_timeout_seconds: int = Field(default=900, ge=30, le=3600)
     default_max_job_attempts: int = Field(default=3, ge=1, le=10)
     sqlite_busy_timeout_ms: int = Field(default=5000, ge=100, le=60000)
+
+    # Phase 3 document ingestion & chunking defaults
+    max_cumulative_uploads_mb: int = Field(default=200, ge=1, le=10240)
+    max_pdf_size_mb: int = Field(default=50, ge=1, le=512)
+    max_docx_size_mb: int = Field(default=20, ge=1, le=256)
+    max_text_size_mb: int = Field(default=5, ge=1, le=64)
+    upload_buffer_bytes: int = Field(default=262144, ge=65536, le=1048576)
+    max_pdf_pages: int = Field(default=200, ge=1, le=2000)
+    max_extracted_text_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    max_content_units_per_source: int = Field(default=5000, ge=1, le=50000)
+    max_chunks_per_source: int = Field(default=10000, ge=1, le=100000)
+    chunk_target_tokens: int = Field(default=200, ge=32, le=1000)
+    chunk_overlap_tokens: int = Field(default=30, ge=0, le=200)
+    docx_max_entries: int = Field(default=2000, ge=10, le=20000)
+    docx_max_uncompressed_bytes: int = Field(default=100 * 1024 * 1024, ge=1024 * 1024)
+    docx_max_entry_bytes: int = Field(default=25 * 1024 * 1024, ge=1024 * 1024)
+    docx_max_compression_ratio: float = Field(default=100.0, ge=5.0, le=1000.0)
 
     @field_validator("project_root", mode="after")
     @classmethod
     def _resolve_project_root(cls, value: Path) -> Path:
         return value.expanduser().resolve()
+
+    @model_validator(mode="after")
+    def _validate_managed_storage_roots(self) -> Settings:
+        if not self.allow_external_storage_roots:
+            root = self.project_root.resolve()
+            for label, target in (
+                ("storage_dir", self.resolved_storage_dir),
+                ("database_path", self.resolved_database_path),
+                ("uploads_dir", self.resolved_uploads_dir),
+                ("processed_dir", self.resolved_processed_dir),
+                ("model_cache_dir", self.resolved_model_cache_dir),
+                ("tokenizer_dir", self.resolved_tokenizer_dir),
+                ("backup_dir", self.resolved_backup_dir),
+                ("tmp_dir", self.resolved_tmp_dir),
+                ("log_dir", self.resolved_log_dir),
+                ("hf_home", self.resolved_hf_home),
+                ("torch_home", self.resolved_torch_home),
+            ):
+                if not target.is_relative_to(root):
+                    raise ConfigurationError(
+                        f"Managed storage path '{label}' escapes approved NEXUS project root.",
+                        details={"setting": label},
+                    )
+        if self.chunk_overlap_tokens >= self.chunk_target_tokens:
+            raise ConfigurationError(
+                "chunk_overlap_tokens must be strictly less than chunk_target_tokens."
+            )
+        return self
 
     def resolve_path(self, path: Path) -> Path:
         """Resolve a configured path relative to project_root when not absolute."""
@@ -115,6 +168,14 @@ class Settings(BaseSettings):
     @property
     def resolved_model_cache_dir(self) -> Path:
         return self.resolve_path(self.model_cache_dir)
+
+    @property
+    def resolved_tokenizer_dir(self) -> Path:
+        return self.resolve_path(self.tokenizer_dir)
+
+    @property
+    def resolved_backup_dir(self) -> Path:
+        return self.resolve_path(self.backup_dir)
 
     @property
     def resolved_tmp_dir(self) -> Path:
@@ -146,7 +207,11 @@ class Settings(BaseSettings):
             self.resolved_uploads_dir,
             self.resolved_processed_dir,
             self.resolved_model_cache_dir,
+            self.resolved_tokenizer_dir,
+            self.resolved_backup_dir,
             self.resolved_tmp_dir,
+            self.resolved_tmp_dir / "uploads",
+            self.resolved_tmp_dir / "ingestion",
             self.resolved_log_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)

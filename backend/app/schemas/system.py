@@ -34,12 +34,14 @@ class ResourceResponse(BaseModel):
     max_heavy_workers: int
     phase_budget_exceeded: bool
     reading: dict[str, Any] | None
+    process_tree: dict[str, Any] = {}
     thresholds: dict[str, Any]
     recent_events: list[dict[str, Any]]
 
 
 class StorageResponse(BaseModel):
     snapshot: dict[str, Any]
+    usage_by_category: dict[str, Any] = {}
     stale_candidates_count: int
 
 
@@ -53,4 +55,5 @@ class WorkersResponse(BaseModel):
     active_count: int
     tracked_process_count: int
     max_heavy_workers: int
+    process_tree: dict[str, Any] = {}
     recent_workers: list[dict[str, Any]]

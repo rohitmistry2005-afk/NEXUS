@@ -19,7 +19,7 @@ from backend.app.core.exceptions import (
     WorkerExecutionError,
 )
 from backend.app.core.logging import get_logger
-from backend.app.core.resource_guard import ResourceGuard
+from backend.app.core.resource_guard import ResourceGuard, get_process_tree_metrics
 
 logger = get_logger("worker_manager")
 
@@ -94,6 +94,8 @@ class TrackedWorker:
     started_at_utc: str | None = None
     completed_at_utc: str | None = None
     last_heartbeat_utc: str | None = None
+    duration_seconds: float | None = None
+    peak_memory_mb: float | None = None
     error: str | None = None
     result: Any = None
     thread: threading.Thread | None = field(default=None, repr=False)
@@ -109,6 +111,8 @@ class TrackedWorker:
             "started_at_utc": self.started_at_utc,
             "completed_at_utc": self.completed_at_utc,
             "last_heartbeat_utc": self.last_heartbeat_utc,
+            "duration_seconds": self.duration_seconds,
+            "peak_memory_mb": self.peak_memory_mb,
             "cancellation_requested": self.cancellation_token.is_cancelled,
             "error": self.error,
         }
@@ -187,6 +191,7 @@ class WorkerManager:
 
         def _update_heartbeat() -> None:
             worker.last_heartbeat_utc = datetime.now(UTC).isoformat()
+            self._sample_worker_memory(worker)
 
         def _check_resources() -> None:
             if is_heavy:
@@ -206,9 +211,11 @@ class WorkerManager:
 
         def _runner() -> None:
             worker.state = WorkerState.RUNNING
+            start_monotonic = time.monotonic()
             now_utc = datetime.now(UTC).isoformat()
             worker.started_at_utc = now_utc
             worker.last_heartbeat_utc = now_utc
+            self._sample_worker_memory(worker)
 
             # Monitor timeout in a lightweight waiter if needed
             deadline = time.monotonic() + effective_timeout
@@ -259,6 +266,8 @@ class WorkerManager:
                     worker.state = WorkerState.COMPLETED
                     worker.result = res_holder[0] if res_holder else None
             finally:
+                self._sample_worker_memory(worker)
+                worker.duration_seconds = round(time.monotonic() - start_monotonic, 3)
                 worker.completed_at_utc = datetime.now(UTC).isoformat()
                 if is_heavy:
                     self._resource_guard.release_heavy_worker_slot(worker_id)
@@ -386,6 +395,14 @@ class WorkerManager:
                     cancelled_any = True
         return cancelled_any
 
+    def _sample_worker_memory(self, worker: TrackedWorker) -> None:
+        with self._lock:
+            child_pids = {p.pid for p in self._active_processes.values() if p.pid is not None}
+        metrics = get_process_tree_metrics(child_pids)
+        rss_mb = float(metrics.get("total_process_tree_rss_mb", 0.0))
+        if worker.peak_memory_mb is None or rss_mb > worker.peak_memory_mb:
+            worker.peak_memory_mb = rss_mb
+
     def get_worker_status(self) -> dict[str, Any]:
         with self._lock:
             workers = [w.to_dict() for w in self._workers.values()]
@@ -395,11 +412,13 @@ class WorkerManager:
                 if w["state"] in (WorkerState.PENDING.value, WorkerState.RUNNING.value)
             ]
             tracked_procs = list(self._active_processes.keys())
+            child_pids = {p.pid for p in self._active_processes.values() if p.pid is not None}
         return {
             "active_workers": active,
             "active_count": len(active),
             "tracked_process_count": len(tracked_procs),
             "max_heavy_workers": self._settings.max_heavy_workers,
+            "process_tree": get_process_tree_metrics(child_pids),
             "recent_workers": workers[-20:],
         }
 

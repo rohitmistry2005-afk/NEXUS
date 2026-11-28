@@ -11,6 +11,14 @@ from backend.app.core.exceptions import UnsafeStoragePathError
 
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_WINDOWS_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 
 def is_symlink_or_reparse_point(path: Path) -> bool:
@@ -49,11 +57,29 @@ def validate_no_reparse_ancestors(base_dir: Path, target_path: Path) -> None:
             )
 
 
+def _validate_path_segment(segment: str) -> None:
+    if any(ord(ch) < 32 for ch in segment):
+        raise UnsafeStoragePathError("Path contains control characters.")
+    if ":" in segment:
+        raise UnsafeStoragePathError(
+            "Colons and Windows alternate data stream syntax are not allowed."
+        )
+    if segment != "." and (segment.endswith(" ") or segment.endswith(".")):
+        raise UnsafeStoragePathError("Path segment cannot end with trailing spaces or dots.")
+    stem = segment.split(".", 1)[0].upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        raise UnsafeStoragePathError(
+            "Reserved Windows device names are not allowed in paths.",
+            details={"component": segment},
+        )
+
+
 def resolve_safe_path(base_dir: Path, candidate: str | Path) -> Path:
     """Resolve a relative candidate path strictly inside base_dir.
 
     Rejects:
-    - Empty paths, null bytes, UNC paths, drive-qualified or absolute paths.
+    - Empty paths, control chars, null bytes, UNC paths, drive-qualified or absolute paths.
+    - Windows alternate data streams (`:`) and reserved device names (`CON`, `NUL`, etc.).
     - Path traversal (`..`) escaping base_dir.
     - Existing symlinks, Windows junctions, or reparse points along the path.
     """
@@ -68,8 +94,11 @@ def resolve_safe_path(base_dir: Path, candidate: str | Path) -> Path:
         normalized_raw.startswith("/")
         or normalized_raw.startswith("//")
         or _WINDOWS_DRIVE_RE.match(normalized_raw)
+        or ":" in normalized_raw
     ):
-        raise UnsafeStoragePathError("Absolute or drive-qualified paths are not allowed.")
+        raise UnsafeStoragePathError(
+            "Absolute paths, drive prefixes, and alternate data streams are not allowed."
+        )
 
     candidate_path = Path(normalized_raw)
     if candidate_path.is_absolute() or ".." in candidate_path.parts:
@@ -81,11 +110,12 @@ def resolve_safe_path(base_dir: Path, candidate: str | Path) -> Path:
             "Base directory cannot be a symbolic link or reparse point."
         )
 
-    # Walk each segment before full resolution to detect intermediate links
+    # Walk each segment before full resolution to validate names and detect intermediate links
     current = base_resolved
     for part in candidate_path.parts:
         if part in ("", "."):
             continue
+        _validate_path_segment(part)
         current = current / part
         if os.path.lexists(current) and is_symlink_or_reparse_point(current):
             raise UnsafeStoragePathError(
@@ -103,7 +133,10 @@ def resolve_safe_path(base_dir: Path, candidate: str | Path) -> Path:
 def sanitize_filename(filename: str, max_length: int = 128) -> str:
     """Sanitize a caller-supplied filename for safe metadata or relative naming."""
     leaf = Path(filename.replace("\\", "/")).name.strip()
-    cleaned = _FILENAME_SAFE_RE.sub("_", leaf).strip("._")
+    cleaned = _FILENAME_SAFE_RE.sub("_", leaf).strip("._ ")
     if not cleaned:
         cleaned = "file"
+    stem = cleaned.split(".", 1)[0].upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        cleaned = f"file_{cleaned}"
     return cleaned[:max_length]

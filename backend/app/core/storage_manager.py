@@ -126,6 +126,34 @@ class StorageManager:
         self._cached_non_storage_bytes: int | None = None
         self._cached_non_storage_at: float = 0.0
         settings.ensure_storage_directories()
+        self.validate_managed_roots()
+
+    def validate_managed_roots(self) -> None:
+        """Verify all NEXUS-managed storage directories are valid non-link roots inside project."""
+        root = self._settings.project_root.resolve()
+        for label, path in (
+            ("storage", self._settings.resolved_storage_dir),
+            ("uploads", self._settings.resolved_uploads_dir),
+            ("processed", self._settings.resolved_processed_dir),
+            ("models", self._settings.resolved_model_cache_dir),
+            ("tokenizers", self._settings.resolved_tokenizer_dir),
+            ("backups", self._settings.resolved_backup_dir),
+            ("tmp", self._settings.resolved_tmp_dir),
+            ("logs", self._settings.resolved_log_dir),
+            ("database", self._settings.resolved_database_path.parent),
+        ):
+            resolved = path.resolve()
+            if (
+                not self._settings.allow_external_storage_roots
+                and not resolved.is_relative_to(root)
+            ):
+                raise UnsafeStoragePathError(
+                    f"Managed storage root '{label}' is outside the approved project root."
+                )
+            if path.exists() and is_symlink_or_reparse_point(path):
+                raise UnsafeStoragePathError(
+                    f"Managed storage root '{label}' cannot be a symbolic link or reparse point."
+                )
 
     @property
     def settings(self) -> Settings:
@@ -138,6 +166,8 @@ class StorageManager:
             "uploads": self._settings.resolved_uploads_dir,
             "processed": self._settings.resolved_processed_dir,
             "models": self._settings.resolved_model_cache_dir,
+            "tokenizers": self._settings.resolved_tokenizer_dir,
+            "backups": self._settings.resolved_backup_dir,
             "tmp": self._settings.resolved_tmp_dir,
             "logs": self._settings.resolved_log_dir,
             "database": self._settings.resolved_database_path.parent,
@@ -147,6 +177,7 @@ class StorageManager:
                 "Unknown storage area.",
                 details={"area": area},
             )
+        self.validate_managed_roots()
         base_dir = area_map[area]
         base_dir.mkdir(parents=True, exist_ok=True)
         return resolve_safe_path(base_dir, relative_path)
@@ -226,8 +257,10 @@ class StorageManager:
 
             managed_dirs = {
                 "database": self._settings.resolved_database_path.parent,
+                "backups": self._settings.resolved_backup_dir,
                 "uploads": self._settings.resolved_uploads_dir,
                 "processed": self._settings.resolved_processed_dir,
+                "tokenizers": self._settings.resolved_tokenizer_dir,
                 "models": self._settings.resolved_model_cache_dir,
                 "tmp": self._settings.resolved_tmp_dir,
                 "logs": self._settings.resolved_log_dir,
@@ -283,6 +316,34 @@ class StorageManager:
             if include_static:
                 self._cached_non_storage_bytes = None
 
+    def audit_full_workspace(self) -> StorageSnapshot:
+        """Perform an uncached full project workspace audit (including .venv/code)."""
+        with self._lock:
+            self._cached_snapshot = None
+            self._cached_non_storage_bytes = None
+            return self.get_snapshot(force_refresh=True)
+
+    def get_usage_summary_by_category(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        """Return storage usage breakdown by category including static workspace and backups."""
+        snap = self.get_snapshot(force_refresh=force_refresh)
+        static_bytes = max(0, snap.project_total_bytes - snap.storage_dir_bytes)
+        return {
+            "project_total_bytes": snap.project_total_bytes,
+            "project_total_mb": round(snap.project_total_bytes / BYTES_PER_MB, 3),
+            "storage_dir_bytes": snap.storage_dir_bytes,
+            "static_workspace_bytes": static_bytes,
+            "static_workspace_mb": round(static_bytes / BYTES_PER_MB, 3),
+            "reserved_bytes": snap.reserved_bytes,
+            "categories": {
+                name: {
+                    "size_bytes": usage.size_bytes,
+                    "size_mb": usage.size_mb,
+                    "file_count": usage.file_count,
+                }
+                for name, usage in snap.directories.items()
+            },
+        }
+
     def register_active_job(self, job_id: str) -> None:
         with self._lock:
             self._active_job_tokens.add(job_id)
@@ -312,6 +373,18 @@ class StorageManager:
                     },
                 )
 
+            if self._settings.enforce_phase_budget:
+                phase_budget_bytes = int(self._settings.current_phase_budget_gb * BYTES_PER_GB)
+                if projected_total > phase_budget_bytes:
+                    raise StorageQuotaError(
+                        "Projected project storage exceeds current phase budget.",
+                        details={
+                            "projected_bytes": projected_total,
+                            "phase_budget_bytes": phase_budget_bytes,
+                            "estimated_bytes": estimated_bytes,
+                        },
+                    )
+
             c_block_bytes = int(self._settings.c_drive_block_free_gb * BYTES_PER_GB)
             if (
                 snapshot.c_drive_free_bytes is not None
@@ -322,6 +395,16 @@ class StorageManager:
                     details={
                         "c_drive_free_bytes": snapshot.c_drive_free_bytes,
                         "c_drive_block_bytes": c_block_bytes,
+                        "estimated_bytes": estimated_bytes,
+                    },
+                )
+
+            if (snapshot.project_drive_free_bytes - estimated_bytes) < c_block_bytes:
+                raise StorageQuotaError(
+                    "Project drive free space would fall below protected threshold.",
+                    details={
+                        "project_drive_free_bytes": snapshot.project_drive_free_bytes,
+                        "drive_block_bytes": c_block_bytes,
                         "estimated_bytes": estimated_bytes,
                     },
                 )

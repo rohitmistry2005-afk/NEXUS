@@ -66,9 +66,11 @@ class SystemService:
 
     def get_storage(self) -> dict[str, Any]:
         snapshot = self._storage.get_snapshot(force_refresh=False).to_dict()
+        usage_summary = self._storage.get_usage_summary_by_category(force_refresh=False)
         stale = self._storage.detect_stale_files()
         return {
             "snapshot": snapshot,
+            "usage_by_category": usage_summary,
             "stale_candidates_count": len(stale),
         }
 
