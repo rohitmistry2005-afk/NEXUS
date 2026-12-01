@@ -11,7 +11,8 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 3 | Document Ingestion & Processing | Complete (Validated) |
 | Phase 3.1 | Ingestion Lifecycle Hardening & Indexing Preparation | Complete (Validated) |
 | Phase 4 | Embedding & Vector Intelligence | Complete (Validated) |
-| Phase 5 | Core RAG & Generation | Pending |
+| Phase 4.1 | Retrieval Lifecycle Hardening & RAG Preparation | Complete (Validated) |
+| Phase 5 | Core RAG & Generation Engine | Complete (Offline Extractive Verified); Gemini Live Verification Pending (`GEMINI_API_KEY` not configured) |
 | Phase 6 | OCR & Visual Intelligence | Pending |
 | Phase 7 | Structured Data & Table Intelligence | Pending |
 | Phase 8 | Audio Intelligence | Pending |
@@ -25,11 +26,11 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 16 | Full-Stack Integration, Security & Testing | Pending |
 | Phase 17 | Documentation & Deployment | Pending |
 
-## Current Scope (Phases 0–4)
+## Completed Milestones (Phases 0–5)
 
-Completed milestones:
 1. **Phase 0**: Hardware audit, isolated `.venv`, minimal dependency pinning, environment configuration.
-2. **Phase 1**: Application-level `ResourceGuard`, `StorageManager`, `ModelManager` (lifecycle & ref-counted eviction), `WorkerManager`, structured logging, and exceptions.
+2. **Phase 1**: Application-level `ResourceGuard`, `StorageManager`, `ModelManager`, `WorkerManager`, structured logging, and exceptions.
 3. **Phase 2 / 2.1**: Localhost-only FastAPI modular monolith, SQLite WAL + Alembic migrations (`0001`), repositories, services, hardened security & storage quotas, and persistent job queue.
 4. **Phase 3 / 3.1**: Multi-format document ingestion (PDF, DOCX, TXT, Markdown), token-aware chunking, deterministic UUIDv5 chunk identity, content generations, persistent `LifecycleEvent` outbox, and orphan startup recovery.
-5. **Phase 4**: CPU-only `sentence-transformers/all-MiniLM-L6-v2` embeddings (384-d, Cosine), persistent local Qdrant storage (`nexus_text_v1`), two-phase publish consistency, reconciliation, and provenance-hydrated semantic search (`/api/v1/search/semantic`).
+5. **Phase 4 / 4.1**: CPU `all-MiniLM-L6-v2` embeddings, persistent local Qdrant (`nexus_text_v1`), strict token-limit & KB-scope enforcement, `ResultHydrator`, re-entrant `ResourceGuard.inference_admission()`, model warm-up (`POST /api/v1/system/models/{id}/warmup`), and `dry_run=true` vector reconciliation default.
+6. **Phase 5**: Grounded RAG orchestration (`RAGEngine`, `QueryProcessor`, `EvidenceSelector`, `ContextBuilder`, `GroundingValidator`, `CitationManager`, `AbstentionHandler`), offline `LocalExtractiveProvider`, opt-in `GeminiGenerationProvider` (`google-genai`, mock-tested), `PrivacyGate`, persistent `Conversation`/`Message`/`Citation`/`GenerationRun`/`GenerationEvidence` tables (`0005`), SSE streaming (`/chat/stream`), cancellation, and source-deletion citation redaction.
