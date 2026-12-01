@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from backend.app.core.exceptions import ConfigurationError
@@ -130,6 +130,38 @@ class Settings(BaseSettings):
     retrieval_timeout_seconds: float = Field(default=10.0, gt=0.5, le=120.0)
     inference_admission_timeout_seconds: float = Field(default=15.0, ge=0.0, le=120.0)
     reconciliation_default_dry_run: bool = True
+
+    # Phase 5 generation & privacy settings (external API disabled by default)
+    generation_enabled: bool = True
+    generation_provider: Literal["local", "gemini"] = "local"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("NEXUS_GEMINI_API_KEY", "GEMINI_API_KEY"),
+    )
+    allow_external_generation: bool = False
+    generation_timeout_seconds: int = Field(default=60, ge=5, le=300)
+    generation_max_retries: int = Field(default=2, ge=0, le=5)
+    generation_max_output_tokens: int = Field(default=1024, ge=64, le=8192)
+    generation_max_input_tokens: int = Field(default=8192, ge=512, le=32768)
+    generation_max_concurrent_requests: int = Field(default=1, ge=1, le=4)
+    generation_max_rpm: int = Field(default=5, ge=1, le=120)
+    generation_max_rpd: int = Field(default=50, ge=1, le=5000)
+    rag_initial_candidates: int = Field(default=20, ge=1, le=100)
+    rag_default_evidence_chunks: int = Field(default=5, ge=1, le=20)
+    rag_max_evidence_chunks: int = Field(default=10, ge=1, le=20)
+    rag_max_context_chars: int = Field(default=20000, ge=500, le=100000)
+    rag_max_conversation_turns: int = Field(default=6, ge=0, le=20)
+    rag_max_citation_excerpt_chars: int = Field(default=800, ge=100, le=4000)
+    rag_max_message_chars: int = Field(default=16000, ge=500, le=64000)
+    rag_min_evidence_score: float = Field(default=0.25, ge=0.0, le=1.0)
+    diagnostic_prompt_logging: bool = False
+
+    def get_gemini_api_key(self) -> str | None:
+        if self.gemini_api_key is None:
+            return None
+        val = self.gemini_api_key.get_secret_value().strip()
+        return val or None
     docx_max_entries: int = Field(default=2000, ge=10, le=20000)
     docx_max_uncompressed_bytes: int = Field(default=100 * 1024 * 1024, ge=1024 * 1024)
     docx_max_entry_bytes: int = Field(default=25 * 1024 * 1024, ge=1024 * 1024)

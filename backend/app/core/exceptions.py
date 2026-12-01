@@ -224,3 +224,88 @@ class RetrievalScopeError(NexusError):
     http_status = 422
 
 
+class InvalidChatRequestError(NexusError):
+    error_code = "INVALID_CHAT_REQUEST"
+    http_status = 400
+
+
+class ConversationNotFoundError(NexusError):
+    error_code = "CONVERSATION_NOT_FOUND"
+    http_status = 404
+
+
+class ConversationScopeMismatchError(NexusError):
+    error_code = "CONVERSATION_SCOPE_MISMATCH"
+    http_status = 409
+
+
+class EvidenceUnavailableError(NexusError):
+    error_code = "EVIDENCE_UNAVAILABLE"
+    http_status = 404
+
+
+class InvalidEvidenceReferenceError(NexusError):
+    error_code = "INVALID_EVIDENCE_REFERENCE"
+    http_status = 422
+
+
+class CitationUnavailableError(NexusError):
+    error_code = "CITATION_UNAVAILABLE"
+    http_status = 404
+
+
+class CitationValidationError(NexusError):
+    error_code = "CITATION_VALIDATION_ERROR"
+    http_status = 422
+
+
+class ContextBudgetExceededError(NexusError):
+    error_code = "CONTEXT_BUDGET_EXCEEDED"
+    http_status = 422
+
+
+class GenerationProviderUnavailableError(NexusError):
+    error_code = "GENERATION_PROVIDER_UNAVAILABLE"
+    http_status = 503
+
+
+class ExternalGenerationNotAuthorizedError(NexusError):
+    error_code = "EXTERNAL_GENERATION_NOT_AUTHORIZED"
+    http_status = 403
+
+
+class GenerationAuthenticationError(NexusError):
+    error_code = "GENERATION_AUTHENTICATION_ERROR"
+    http_status = 401
+
+
+class GenerationRateLimitExceededError(NexusError):
+    error_code = "GENERATION_RATE_LIMIT_EXCEEDED"
+    http_status = 429
+
+
+class GenerationTimeoutError(NexusError):
+    error_code = "GENERATION_TIMEOUT"
+    http_status = 504
+
+
+class GenerationCancelledError(NexusError):
+    error_code = "GENERATION_CANCELLED"
+    http_status = 409
+
+
+class InvalidProviderResponseError(NexusError):
+    error_code = "INVALID_PROVIDER_RESPONSE"
+    http_status = 502
+
+
+class GenerationBudgetExceededError(NexusError):
+    error_code = "GENERATION_BUDGET_EXCEEDED"
+    http_status = 429
+
+
+class GenerationConflictError(NexusError):
+    error_code = "GENERATION_CONFLICT"
+    http_status = 409
+
+

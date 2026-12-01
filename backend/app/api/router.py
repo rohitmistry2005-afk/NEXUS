@@ -5,8 +5,12 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from backend.app.api.v1 import (
+    chat,
     chunks,
+    citations,
     content,
+    conversations,
+    generation,
     health,
     jobs,
     knowledge,
@@ -26,3 +30,7 @@ api_v1_router.include_router(chunks.router)
 api_v1_router.include_router(jobs.router)
 api_v1_router.include_router(search.router)
 api_v1_router.include_router(vectors.router)
+api_v1_router.include_router(conversations.router)
+api_v1_router.include_router(chat.router)
+api_v1_router.include_router(citations.router)
+api_v1_router.include_router(generation.router)

@@ -29,6 +29,7 @@ def recover_interrupted_jobs(
     storage_manager: StorageManager | None = None,
     settings: Settings | None = None,
     vector_store: QdrantLocalVectorStore | None = None,
+    generation_manager: object | None = None,
 ) -> list[str]:
     """Reconcile stale RUNNING jobs and orphaned QUEUED/PROCESSING sources idempotently.
 
@@ -106,6 +107,20 @@ def recover_interrupted_jobs(
         except Exception as exc:
             logger.warning(
                 "Startup vector reconciliation skipped or failed",
+                extra={"extra_fields": {"error": str(exc)}},
+            )
+
+    if generation_manager is not None and hasattr(generation_manager, "reconcile_interrupted_runs"):
+        try:
+            reconciled_runs = generation_manager.reconcile_interrupted_runs()
+            if reconciled_runs:
+                logger.warning(
+                    "Reconciled interrupted generation runs on startup",
+                    extra={"extra_fields": {"generation_run_ids": reconciled_runs}},
+                )
+        except Exception as exc:
+            logger.warning(
+                "Startup generation run reconciliation skipped or failed",
                 extra={"extra_fields": {"error": str(exc)}},
             )
 

@@ -23,6 +23,7 @@ from backend.app.database.models.chunk import Chunk, ChunkContentUnit
 from backend.app.database.models.content_unit import ContentUnit
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.repositories.chunk_repository import ChunkRepository
+from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.repositories.vector_repository import (
@@ -138,6 +139,7 @@ class DocumentIngestionJobHandler:
         self._source_repo = source_repo or SourceRepository()
         self._content_repo = content_repo or ContentRepository()
         self._chunk_repo = chunk_repo or ChunkRepository()
+        self._citation_repo = CitationRepository()
         self._lifecycle = lifecycle_service or LifecycleService()
         self._vector_store = vector_store
         self._vec_repo = VectorReferenceRepository()
@@ -485,6 +487,12 @@ class DocumentIngestionJobHandler:
                             "chunking_config_hash": cfg_hash,
                         },
                     )
+                    if prior_gen >= 1:
+                        self._citation_repo.mark_stale_for_source(
+                            session,
+                            source_id=source_id,
+                            active_generation=target_generation,
+                        )
 
             if stale_point_ids and self._vector_store is not None:
                 # Deferred cleanup remains recorded in LifecycleEvent outbox for reconciliation

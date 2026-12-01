@@ -1,0 +1,189 @@
+"""Offline deterministic extractive fallback provider (zero external API or LLM weights)."""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from typing import Any
+
+from backend.app.core.config import Settings
+from backend.app.core.exceptions import GenerationCancelledError
+from backend.app.providers.base import GenerationProvider
+from backend.app.providers.contracts import (
+    GenerationRequest,
+    GenerationResponse,
+    ProviderAvailabilityStatus,
+    StructuredClaim,
+    StructuredGenerationPayload,
+)
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+class LocalExtractiveProvider(GenerationProvider):
+    """Produces transparent verbatim cited excerpts directly from validated retrieval evidence."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+
+    @property
+    def provider_id(self) -> str:
+        return "local"
+
+    @property
+    def is_external(self) -> bool:
+        return False
+
+    def validate_config(self) -> tuple[bool, str | None]:
+        return True, None
+
+    def get_availability(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider_id,
+            "is_external": False,
+            "status": (
+                ProviderAvailabilityStatus.AVAILABLE.value
+                if self._settings.generation_enabled
+                else ProviderAvailabilityStatus.DISABLED.value
+            ),
+            "model": None,
+            "generation_mode": "extractive",
+            "requires_api_key": False,
+            "configured": True,
+        }
+
+    def generate(
+        self,
+        request: GenerationRequest,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> GenerationResponse:
+        t0 = time.perf_counter()
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelledError("Local extractive generation was cancelled.")
+
+        if not request.evidences:
+            payload = StructuredGenerationPayload(
+                answer=(
+                    "The selected knowledge base does not contain sufficient evidence "
+                    "to answer this question reliably."
+                ),
+                claims=[],
+                insufficient_evidence=True,
+                limitations=["No eligible supporting passages were found."],
+            )
+            return GenerationResponse(
+                content=payload.answer,
+                structured_payload=payload,
+                provider=self.provider_id,
+                model_identifier=None,
+                generation_mode="extractive",
+                finish_reason="insufficient_evidence",
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
+
+        q_terms = {t for t in _TOKEN_RE.findall(request.question.lower()) if len(t) > 2}
+        lines: list[str] = [
+            "The following passages from your knowledge base are relevant to your question:"
+        ]
+        claims: list[StructuredClaim] = []
+        seen_norm_excerpts: set[str] = set()
+
+        for ev in request.evidences:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Local extractive generation was cancelled.")
+
+            excerpt = self._select_best_excerpt(ev.text, q_terms)
+            norm_key = " ".join(excerpt.lower().split())
+            if not excerpt or norm_key in seen_norm_excerpts:
+                continue
+            seen_norm_excerpts.add(norm_key)
+
+            loc_parts = [ev.source_filename]
+            if ev.page_number is not None:
+                loc_parts.append(f"p. {ev.page_number}")
+            elif ev.line_start is not None:
+                line_label = (
+                    f"L{ev.line_start}-{ev.line_end}"
+                    if ev.line_end and ev.line_end != ev.line_start
+                    else f"L{ev.line_start}"
+                )
+                loc_parts.append(line_label)
+            loc_str = ", ".join(loc_parts)
+            lines.append(f"[{ev.evidence_id}] ({loc_str}) {excerpt}")
+            claims.append(StructuredClaim(text=excerpt[:1500], evidence_ids=[ev.evidence_id]))
+
+        if not claims:
+            payload = StructuredGenerationPayload(
+                answer=(
+                    "The selected knowledge base does not contain sufficient evidence "
+                    "to answer this question reliably."
+                ),
+                claims=[],
+                insufficient_evidence=True,
+                limitations=["Retrieved chunks contained no non-empty extractive statements."],
+            )
+            return GenerationResponse(
+                content=payload.answer,
+                structured_payload=payload,
+                provider=self.provider_id,
+                model_identifier=None,
+                generation_mode="extractive",
+                finish_reason="insufficient_evidence",
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
+
+        answer = "\n\n".join(lines)
+        payload = StructuredGenerationPayload(
+            answer=answer,
+            claims=claims,
+            insufficient_evidence=False,
+            limitations=[
+                "Generated using local extractive fallback without generative LLM synthesis."
+            ],
+        )
+        return GenerationResponse(
+            content=answer,
+            structured_payload=payload,
+            provider=self.provider_id,
+            model_identifier=None,
+            generation_mode="extractive",
+            finish_reason="stop",
+            input_tokens=None,
+            output_tokens=None,
+            total_tokens=None,
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )
+
+    def _select_best_excerpt(self, chunk_text: str, q_terms: set[str]) -> str:
+        """Select the highest-overlap verbatim sentences from chunk text within bounded length."""
+        cleaned = " ".join(chunk_text.split())
+        if len(cleaned) <= 450:
+            return cleaned
+
+        sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(chunk_text) if s.strip()]
+        if len(sentences) <= 1:
+            return cleaned[:450]
+
+        scored: list[tuple[int, int, str]] = []
+        for idx, sent in enumerate(sentences):
+            s_terms = set(_TOKEN_RE.findall(sent.lower()))
+            overlap = len(q_terms & s_terms) if q_terms else 0
+            scored.append((overlap, -idx, sent))
+
+        scored.sort(reverse=True)
+        chosen: list[tuple[int, str]] = []
+        total_len = 0
+        for _overlap, neg_idx, sent in scored:
+            idx = -neg_idx
+            if chosen and total_len + len(sent) + 1 > 500:
+                break
+            chosen.append((idx, sent))
+            total_len += len(sent) + 1
+            if len(chosen) >= 3:
+                break
+
+        chosen.sort(key=lambda item: item[0])
+        return " ".join(item[1] for item in chosen).strip()

@@ -19,6 +19,7 @@ from backend.app.core.security import sanitize_filename
 from backend.app.core.storage_manager import StorageManager
 from backend.app.database.models.source import Source
 from backend.app.database.repositories.chunk_repository import ChunkRepository
+from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
 from backend.app.database.repositories.job_repository import JobRepository
 from backend.app.database.repositories.knowledge_repository import KnowledgeRepository
@@ -61,6 +62,7 @@ class SourceService:
         self._vec_repo = VectorReferenceRepository()
         self._state_repo = SourceIndexStateRepository()
         self._lifecycle_repo = LifecycleRepository()
+        self._citation_repo = CitationRepository()
 
     def register(
         self,
@@ -280,6 +282,7 @@ class SourceService:
                         payload={"deleted_source_id": source_id, "point_count": len(point_ids)},
                         status="COMPLETED",
                     )
+                self._citation_repo.purge_for_deleted_source(session, source_id)
                 self._chunk_repo.delete_for_source(session, source_id)
                 self._content_repo.delete_for_source(session, source_id)
                 self._job_repo.delete_terminal_for_source(session, source_id)

@@ -1,0 +1,137 @@
+"""Pydantic schemas for Phase 5 conversations, chat, streaming cancellation, and citations."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ConversationCreate(BaseModel):
+    knowledge_base_id: UUID
+    title: str = Field(default="New Conversation", min_length=1, max_length=255)
+
+
+class ConversationUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    status: str | None = Field(default=None, max_length=32)
+
+
+class ConversationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    knowledge_base_id: UUID
+    title: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    last_message_at: datetime | None = None
+
+
+class CitationSummaryResponse(BaseModel):
+    citation_id: UUID
+    message_id: UUID
+    evidence_id: str
+    source_id: UUID | None = None
+    chunk_id: UUID | None = None
+    filename: str
+    content_generation: int
+    index_generation: int
+    page_number: int | None = None
+    location: dict[str, Any] = Field(default_factory=dict)
+    content_unit_ids: list[str] = Field(default_factory=list)
+    excerpt: str | None = None
+    similarity_score: float
+    availability_status: str
+    created_at: datetime
+
+
+class CitationDetailResponse(CitationSummaryResponse):
+    conversation_id: UUID
+    knowledge_base_id: str
+    content_hash: str
+
+
+class MessageResponse(BaseModel):
+    id: UUID
+    conversation_id: UUID
+    role: str
+    content: str
+    sequence_index: int
+    status: str
+    generation_mode: str | None = None
+    provider: str | None = None
+    model_identifier: str | None = None
+    request_id: str | None = None
+    citations: list[CitationSummaryResponse] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatRequest(BaseModel):
+    knowledge_base_id: UUID
+    conversation_id: UUID | None = None
+    request_id: str | None = Field(default=None, min_length=1, max_length=64)
+    question: str = Field(..., min_length=1, max_length=2000)
+    source_ids: list[UUID] | None = None
+    provider: str = Field(default="local", max_length=32)
+    allow_external_generation: bool = False
+    top_k: int = Field(default=5, ge=1, le=50)
+
+
+class ChatResponse(BaseModel):
+    request_id: str
+    generation_run_id: UUID
+    conversation_id: UUID
+    knowledge_base_id: UUID
+    user_message_id: UUID | None = None
+    message_id: UUID | None = None
+    status: str
+    answer: str
+    provider: str
+    generation_mode: str
+    model: str | None = None
+    citations: list[CitationSummaryResponse] = Field(default_factory=list)
+    grounding_status: str
+    external_data_transmitted: bool
+    fallback_reason: str | None = None
+    usage: dict[str, int | None]
+    timings: dict[str, float | None]
+    warnings: list[str] = Field(default_factory=list)
+    abstention_reason: str | None = None
+
+
+class ChatCancelRequest(BaseModel):
+    request_id: str = Field(..., min_length=1, max_length=64)
+    conversation_id: UUID | None = None
+
+
+class GenerationRunResponse(BaseModel):
+    id: UUID
+    conversation_id: UUID
+    request_id: str
+    user_message_id: UUID | None = None
+    assistant_message_id: UUID | None = None
+    provider: str
+    model_identifier: str | None = None
+    generation_mode: str
+    prompt_template_version: str
+    status: str
+    retrieved_candidate_count: int
+    selected_evidence_count: int
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    retrieval_latency_ms: float | None = None
+    generation_latency_ms: float | None = None
+    total_latency_ms: float | None = None
+    validation_status: str | None = None
+    external_transmission_authorized: bool
+    fallback_reason: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    created_at: datetime
+    completed_at: datetime | None = None

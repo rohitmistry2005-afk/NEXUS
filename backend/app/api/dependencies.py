@@ -5,6 +5,8 @@ from __future__ import annotations
 from fastapi import Request
 
 from backend.app.services.content_service import ContentService
+from backend.app.services.conversation_service import ConversationService
+from backend.app.services.generation_manager import GenerationManager
 from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
@@ -44,3 +46,11 @@ def get_index_service(request: Request) -> IndexService:
 
 def get_search_service(request: Request) -> SearchService:
     return request.app.state.container.search_service
+
+
+def get_conversation_service(request: Request) -> ConversationService:
+    return request.app.state.container.conversation_service
+
+
+def get_generation_manager(request: Request) -> GenerationManager:
+    return request.app.state.container.generation_manager

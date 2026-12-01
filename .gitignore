@@ -5,8 +5,8 @@ ENV/
 
 # Environment secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Python artifacts
 __pycache__/
@@ -24,6 +24,15 @@ storage/database/*.db
 storage/database/*.db-wal
 storage/database/*.db-shm
 storage/database/*.sqlite*
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.safetensors
+*.pt
+*.pth
+*.ckpt
 storage/uploads/*
 storage/processed/*
 storage/models/*

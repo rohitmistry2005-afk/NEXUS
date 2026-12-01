@@ -36,8 +36,11 @@ from backend.app.jobs.queue import PersistentJobQueue
 from backend.app.jobs.recovery import recover_interrupted_jobs
 from backend.app.ml.model_registry import register_default_models
 from backend.app.ml.text_encoder import TextEncoder
+from backend.app.providers.registry import GenerationProviderRegistry
 from backend.app.schemas.common import ErrorResponse
 from backend.app.services.content_service import ContentService
+from backend.app.services.conversation_service import ConversationService
+from backend.app.services.generation_manager import GenerationManager
 from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
@@ -74,6 +77,9 @@ class AppContainer:
     search_service: SearchService
     job_service: JobService
     system_service: SystemService
+    provider_registry: GenerationProviderRegistry
+    conversation_service: ConversationService
+    generation_manager: GenerationManager
 
 
 def build_container(
@@ -156,6 +162,15 @@ def build_container(
         worker_manager=worker_manager,
         job_registry=job_registry,
     )
+    provider_registry = GenerationProviderRegistry(settings)
+    conversation_service = ConversationService(db)
+    generation_manager = GenerationManager(
+        settings=settings,
+        db=db,
+        search_service=search_service,
+        text_encoder=text_encoder,
+        provider_registry=provider_registry,
+    )
     return AppContainer(
         settings=settings,
         storage_manager=storage_manager,
@@ -177,6 +192,9 @@ def build_container(
         search_service=search_service,
         job_service=job_service,
         system_service=system_service,
+        provider_registry=provider_registry,
+        conversation_service=conversation_service,
+        generation_manager=generation_manager,
     )
 
 
@@ -277,6 +295,7 @@ def create_app(
                 storage_manager=container.storage_manager,
                 settings=cfg,
                 vector_store=container.vector_store,
+                generation_manager=container.generation_manager,
             )
         else:
             logger.warning(
@@ -302,6 +321,7 @@ def create_app(
             yield
         finally:
             logger.info("NEXUS backend shutting down")
+            container.generation_manager.shutdown()
             container.job_dispatcher.stop(timeout_seconds=5.0)
             container.model_manager.shutdown()
             container.vector_store.close()

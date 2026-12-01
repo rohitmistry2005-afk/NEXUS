@@ -1,15 +1,19 @@
 """SQLAlchemy ORM models for NEXUS."""
 
 from backend.app.database.models.chunk import Chunk, ChunkContentUnit
+from backend.app.database.models.citation import Citation
 from backend.app.database.models.content_unit import ContentUnit
+from backend.app.database.models.conversation import Conversation
 from backend.app.database.models.embedding_model import (
     EmbeddingModel,
     SourceIndexState,
     VectorReference,
 )
+from backend.app.database.models.generation_run import GenerationEvidence, GenerationRun
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.models.knowledge_base import KnowledgeBase
 from backend.app.database.models.lifecycle_event import LifecycleEvent
+from backend.app.database.models.message import Message
 from backend.app.database.models.source import Source
 
 __all__ = [
@@ -23,4 +27,9 @@ __all__ = [
     "EmbeddingModel",
     "SourceIndexState",
     "VectorReference",
+    "Conversation",
+    "Message",
+    "Citation",
+    "GenerationRun",
+    "GenerationEvidence",
 ]

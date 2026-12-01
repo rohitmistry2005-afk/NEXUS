@@ -1,0 +1,450 @@
+"""Core RAG pipeline coordinating retrieval, context, privacy, generation, and validation."""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from backend.app.core.config import Settings
+from backend.app.core.exceptions import (
+    CitationValidationError,
+    ExternalGenerationNotAuthorizedError,
+    GenerationCancelledError,
+    GenerationProviderUnavailableError,
+    GenerationRateLimitExceededError,
+    InvalidProviderResponseError,
+)
+from backend.app.core.privacy import PrivacyDecision, PrivacyGate
+from backend.app.database.session import DatabaseManager
+from backend.app.ml.text_encoder import TextEncoder
+from backend.app.providers.contracts import (
+    GenerationRequest,
+    GenerationResponse,
+    StructuredGenerationPayload,
+)
+from backend.app.providers.registry import GenerationProviderRegistry
+from backend.app.reasoning.abstention import AbstentionHandler, AbstentionReason
+from backend.app.reasoning.citation_manager import CitationManager
+from backend.app.reasoning.context_builder import BuiltContext, ContextBuilder
+from backend.app.reasoning.evidence_selector import EvidenceSelector
+from backend.app.reasoning.grounding_validator import (
+    GroundingResult,
+    GroundingStatus,
+    GroundingValidator,
+)
+from backend.app.reasoning.prompt_manager import PromptManager
+from backend.app.reasoning.query_processor import QueryProcessor
+from backend.app.services.search_service import SearchService
+
+
+@dataclass
+class RAGPipelineOutcome:
+    """Complete execution output of the RAG pipeline prior to message/run persistence."""
+
+    status: str  # COMPLETED | ABSTAINED
+    answer: str
+    provider: str
+    generation_mode: str
+    model_identifier: str | None
+    prompt_template_version: str
+    grounding_status: str
+    external_data_transmitted: bool
+    privacy_decision: PrivacyDecision
+    fallback_reason: str | None
+    retrieved_candidate_count: int
+    selected_evidence_count: int
+    built_context: BuiltContext | None
+    cited_evidence_ids: list[str]
+    input_tokens: int | None
+    output_tokens: int | None
+    total_tokens: int | None
+    retrieval_latency_ms: float
+    generation_latency_ms: float
+    total_latency_ms: float
+    warnings: list[str] = field(default_factory=list)
+    abstention_reason: str | None = None
+
+
+class RAGEngine:
+    """Modular orchestrator executing end-to-end grounded RAG over NEXUS components."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        db: DatabaseManager,
+        search_service: SearchService,
+        text_encoder: TextEncoder,
+        provider_registry: GenerationProviderRegistry,
+    ) -> None:
+        self._settings = settings
+        self._db = db
+        self._search = search_service
+        self._providers = provider_registry
+        self._privacy = PrivacyGate(settings)
+        self._query_proc = QueryProcessor(settings, text_encoder)
+        self._selector = EvidenceSelector(settings)
+        self._context_builder = ContextBuilder(settings)
+        self._prompts = PromptManager()
+        self._citations = CitationManager(settings)
+        self._grounding = GroundingValidator()
+        self._abstention = AbstentionHandler(db)
+
+    def execute(
+        self,
+        *,
+        request_id: str,
+        knowledge_base_id: str,
+        question: str,
+        conversation_kb_id: str | None = None,
+        recent_messages: list[dict[str, str]] | None = None,
+        source_ids: list[str] | None = None,
+        provider_id: str | None = None,
+        allow_external_generation: bool = False,
+        top_k: int | None = None,
+        correlation_id: str | None = None,
+        cancel_event: threading.Event | None = None,
+        progress_cb: Any | None = None,
+    ) -> RAGPipelineOutcome:
+        started = time.perf_counter()
+        requested_provider = (provider_id or self._settings.generation_provider).strip().lower()
+        # Validate provider key up front so invalid providers reject cleanly
+        self._providers.get(requested_provider)
+
+        if progress_cb:
+            progress_cb("RETRIEVING", {"request_id": request_id})
+
+        # 1. Validate question, scope, and prepare retrieval query
+        prepared = self._query_proc.prepare(
+            question=question,
+            requested_kb_id=knowledge_base_id,
+            conversation_kb_id=conversation_kb_id,
+            recent_messages=recent_messages,
+        )
+        warnings: list[str] = list(prepared.warnings)
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelledError("RAG request cancelled prior to retrieval.")
+
+        # 2. Enforce Privacy Gate BEFORE any external processing
+        privacy_decision = self._privacy.evaluate_external_request(
+            requested_provider=requested_provider,
+            request_allows_external=allow_external_generation,
+            evidences_count=0,
+            history_turns_count=len(recent_messages or []),
+        )
+
+        # 3. Scoped semantic retrieval (SQLite authoritative hydration)
+        ret_start = time.perf_counter()
+        fetch_k = max(
+            top_k or self._settings.rag_default_evidence_chunks,
+            self._settings.rag_initial_candidates,
+        )
+        search_res = self._search.retrieve_for_rag(
+            query=prepared.retrieval_query,
+            knowledge_base_id=knowledge_base_id,
+            top_k=min(fetch_k, self._settings.semantic_search_max_top_k),
+            source_ids=source_ids,
+            min_score=self._settings.rag_min_evidence_score,
+        )
+        retrieval_ms = round((time.perf_counter() - ret_start) * 1000.0, 2)
+        if progress_cb:
+            progress_cb(
+                "RETRIEVAL_COMPLETED",
+                {
+                    "candidates_found": search_res["total_results"],
+                    "filtered_stale": search_res["filtered_stale_or_orphaned"],
+                },
+            )
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelledError("RAG request cancelled after retrieval.")
+
+        # 4. Select deduplicated evidence & handle empty retrieval abstention
+        if progress_cb:
+            progress_cb("BUILDING_CONTEXT", {"request_id": request_id})
+        sel = self._selector.select(
+            search_res["results"],
+            max_chunks=top_k or self._settings.rag_default_evidence_chunks,
+        )
+        warnings.extend(sel.warnings)
+
+        if not sel.selected:
+            abst = self._abstention.build_retrieval_abstention(
+                knowledge_base_id=knowledge_base_id,
+                filtered_stale_count=int(search_res["filtered_stale_or_orphaned"]),
+            )
+            return RAGPipelineOutcome(
+                status="ABSTAINED",
+                answer=abst.answer,
+                provider=requested_provider,
+                generation_mode="abstention",
+                model_identifier=(
+                    self._settings.gemini_model if requested_provider == "gemini" else None
+                ),
+                prompt_template_version=self._prompts.template_version,
+                grounding_status=GroundingStatus.INSUFFICIENT_EVIDENCE.value,
+                external_data_transmitted=False,
+                privacy_decision=privacy_decision,
+                fallback_reason=None,
+                retrieved_candidate_count=int(search_res["total_candidates"]),
+                selected_evidence_count=0,
+                built_context=None,
+                cited_evidence_ids=[],
+                input_tokens=None,
+                output_tokens=None,
+                total_tokens=None,
+                retrieval_latency_ms=retrieval_ms,
+                generation_latency_ms=0.0,
+                total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                warnings=list(dict.fromkeys(warnings + abst.limitations)),
+                abstention_reason=abst.reason_code.value,
+            )
+
+        # 5. Construct bounded evidence context
+        system_instructions = self._prompts.get_system_instructions()
+        built = self._context_builder.build(
+            question=prepared.original_question,
+            selected_candidates=sel.selected,
+            recent_messages=recent_messages or [],
+            system_instructions=system_instructions,
+        )
+        warnings.extend(built.warnings)
+        if progress_cb:
+            progress_cb(
+                "CONTEXT_READY",
+                {
+                    "evidence_count": len(built.evidences),
+                    "estimated_input_tokens": built.estimated_input_tokens,
+                },
+            )
+
+        # Update privacy audit record with actual transmitted counts
+        privacy_decision = self._privacy.evaluate_external_request(
+            requested_provider=requested_provider,
+            request_allows_external=allow_external_generation,
+            evidences_count=len(built.evidences),
+            history_turns_count=len(built.conversation_history),
+        )
+
+        # 6. Execute generation via provider abstraction with safe local fallback
+        provider = self._providers.get(requested_provider)
+        gen_req = GenerationRequest(
+            request_id=request_id,
+            model=self._settings.gemini_model if requested_provider == "gemini" else None,
+            system_instructions=system_instructions,
+            question=prepared.original_question,
+            conversation_history=built.conversation_history,
+            evidences=built.evidences,
+            max_output_tokens=self._settings.generation_max_output_tokens,
+            timeout_seconds=self._settings.generation_timeout_seconds,
+            correlation_id=correlation_id,
+        )
+
+        if progress_cb:
+            progress_cb("GENERATING", {"provider": requested_provider})
+
+        fallback_reason: str | None = None
+        external_transmitted = False
+        try:
+            gen_resp = provider.generate(gen_req, cancel_event=cancel_event)
+            external_transmitted = provider.is_external
+        except (
+            GenerationCancelledError,
+            ExternalGenerationNotAuthorizedError,
+        ):
+            raise
+        except (
+            GenerationProviderUnavailableError,
+            GenerationRateLimitExceededError,
+            InvalidProviderResponseError,
+        ) as exc:
+            if requested_provider == "local":
+                raise
+            # External failure fallback cleanly reported
+            fallback_reason = f"{exc.error_code}: {exc.message}"
+            warnings.append(
+                f"External provider '{requested_provider}' failed ({exc.error_code}); "
+                "fell back explicitly to local extractive mode."
+            )
+            local_provider = self._providers.get("local")
+            gen_resp = local_provider.generate(gen_req, cancel_event=cancel_event)
+            external_transmitted = False
+
+        if progress_cb:
+            progress_cb("VALIDATING", {"provider": gen_resp.provider})
+
+        # 7. Validate structured response + citations (at most 1 bounded repair if invalid)
+        outcome_payload, grounding_res, cited_ids, gen_resp = self._validate_or_repair(
+            gen_req=gen_req,
+            gen_resp=gen_resp,
+            built=built,
+            knowledge_base_id=knowledge_base_id,
+            provider_used=gen_resp.provider,
+            cancel_event=cancel_event,
+            warnings=warnings,
+        )
+
+        if grounding_res.status == GroundingStatus.INSUFFICIENT_EVIDENCE:
+            abst = self._abstention.build_generation_abstention(
+                reason_code=AbstentionReason.INSUFFICIENT_PROVIDER_EVIDENCE,
+                detail="Model determined supplied evidence is insufficient.",
+                limitations=outcome_payload.limitations,
+            )
+            return RAGPipelineOutcome(
+                status="ABSTAINED",
+                answer=abst.answer,
+                provider=gen_resp.provider,
+                generation_mode=gen_resp.generation_mode,
+                model_identifier=gen_resp.model_identifier,
+                prompt_template_version=self._prompts.template_version,
+                grounding_status=grounding_res.status.value,
+                external_data_transmitted=external_transmitted,
+                privacy_decision=privacy_decision,
+                fallback_reason=fallback_reason,
+                retrieved_candidate_count=int(search_res["total_candidates"]),
+                selected_evidence_count=len(built.evidences),
+                built_context=built,
+                cited_evidence_ids=[],
+                input_tokens=gen_resp.input_tokens,
+                output_tokens=gen_resp.output_tokens,
+                total_tokens=gen_resp.total_tokens,
+                retrieval_latency_ms=retrieval_ms,
+                generation_latency_ms=gen_resp.latency_ms,
+                total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                warnings=list(dict.fromkeys(warnings + abst.limitations)),
+                abstention_reason=abst.reason_code.value,
+            )
+
+        if grounding_res.status in (
+            GroundingStatus.INVALID_CITATIONS,
+            GroundingStatus.VALIDATION_FAILED,
+        ):
+            # Safe extractive fallback when LLM citations fail validation even after bounded repair
+            fallback_reason = fallback_reason or f"GROUNDING_FALLBACK:{grounding_res.status.value}"
+            warnings.append(
+                f"Provider output failed structural grounding ({grounding_res.status.value}); "
+                "delivered validated local extractive fallback."
+            )
+            local_resp = self._providers.get("local").generate(gen_req, cancel_event=cancel_event)
+            local_payload = local_resp.structured_payload
+            assert local_payload is not None
+            cited_ids = self._citations.extract_and_validate_ids(local_payload, built.evidence_map)
+            grounding_res = self._grounding.validate(
+                payload=local_payload,
+                evidence_map=built.evidence_map,
+                knowledge_base_id=knowledge_base_id,
+            )
+            return RAGPipelineOutcome(
+                status="COMPLETED",
+                answer=local_payload.answer,
+                provider=local_resp.provider,
+                generation_mode=local_resp.generation_mode,
+                model_identifier=None,
+                prompt_template_version=self._prompts.template_version,
+                grounding_status=grounding_res.status.value,
+                external_data_transmitted=external_transmitted,
+                privacy_decision=privacy_decision,
+                fallback_reason=fallback_reason,
+                retrieved_candidate_count=int(search_res["total_candidates"]),
+                selected_evidence_count=len(built.evidences),
+                built_context=built,
+                cited_evidence_ids=cited_ids,
+                input_tokens=gen_resp.input_tokens,
+                output_tokens=gen_resp.output_tokens,
+                total_tokens=gen_resp.total_tokens,
+                retrieval_latency_ms=retrieval_ms,
+                generation_latency_ms=gen_resp.latency_ms + local_resp.latency_ms,
+                total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                warnings=list(dict.fromkeys(warnings + grounding_res.warnings)),
+            )
+
+        warnings.extend(grounding_res.warnings)
+        warnings.extend(outcome_payload.limitations)
+        return RAGPipelineOutcome(
+            status="COMPLETED",
+            answer=outcome_payload.answer,
+            provider=gen_resp.provider,
+            generation_mode=gen_resp.generation_mode,
+            model_identifier=gen_resp.model_identifier,
+            prompt_template_version=self._prompts.template_version,
+            grounding_status=grounding_res.status.value,
+            external_data_transmitted=external_transmitted,
+            privacy_decision=privacy_decision,
+            fallback_reason=fallback_reason,
+            retrieved_candidate_count=int(search_res["total_candidates"]),
+            selected_evidence_count=len(built.evidences),
+            built_context=built,
+            cited_evidence_ids=cited_ids,
+            input_tokens=gen_resp.input_tokens,
+            output_tokens=gen_resp.output_tokens,
+            total_tokens=gen_resp.total_tokens,
+            retrieval_latency_ms=retrieval_ms,
+            generation_latency_ms=gen_resp.latency_ms,
+            total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            warnings=list(dict.fromkeys(warnings)),
+        )
+
+    def _validate_or_repair(
+        self,
+        *,
+        gen_req: GenerationRequest,
+        gen_resp: GenerationResponse,
+        built: BuiltContext,
+        knowledge_base_id: str,
+        provider_used: str,
+        cancel_event: threading.Event | None,
+        warnings: list[str],
+    ) -> tuple[StructuredGenerationPayload, GroundingResult, list[str], GenerationResponse]:
+        payload = gen_resp.structured_payload or StructuredGenerationPayload(
+            answer=gen_resp.content,
+            claims=[],
+            insufficient_evidence=False,
+        )
+        grounding_res = self._grounding.validate(
+            payload=payload,
+            evidence_map=built.evidence_map,
+            knowledge_base_id=knowledge_base_id,
+        )
+        if grounding_res.status in (
+            GroundingStatus.INVALID_CITATIONS,
+            GroundingStatus.VALIDATION_FAILED,
+        ) and provider_used != "local":
+            # At most one bounded regeneration attempt if external citations are invalid
+            warnings.append("Retried external generation once due to invalid/missing citations.")
+            try:
+                repair_resp = self._providers.get(provider_used).generate(
+                    gen_req, cancel_event=cancel_event
+                )
+                repair_payload = repair_resp.structured_payload or StructuredGenerationPayload(
+                    answer=repair_resp.content,
+                    claims=[],
+                )
+                repair_grounding = self._grounding.validate(
+                    payload=repair_payload,
+                    evidence_map=built.evidence_map,
+                    knowledge_base_id=knowledge_base_id,
+                )
+                payload = repair_payload
+                grounding_res = repair_grounding
+                gen_resp = repair_resp
+            except Exception as exc:
+                warnings.append(f"Bounded citation repair retry failed: {exc}")
+
+        cited_ids: list[str] = []
+        if grounding_res.status in (
+            GroundingStatus.STRUCTURALLY_VALID,
+            GroundingStatus.PARTIALLY_SUPPORTED,
+        ):
+            try:
+                cited_ids = self._citations.extract_and_validate_ids(payload, built.evidence_map)
+            except CitationValidationError:
+                grounding_res = GroundingResult(
+                    status=GroundingStatus.INVALID_CITATIONS,
+                    valid_evidence_ids=[],
+                    invalid_evidence_ids=grounding_res.invalid_evidence_ids,
+                )
+
+        return payload, grounding_res, cited_ids, gen_resp

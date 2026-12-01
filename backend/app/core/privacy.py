@@ -1,0 +1,99 @@
+"""Privacy and external data transmission authorization gate for NEXUS generation."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from backend.app.core.config import Settings
+from backend.app.core.exceptions import ExternalGenerationNotAuthorizedError
+
+_SECRET_PATTERN = re.compile(r"(AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._-]+)")
+
+
+def sanitize_secret_text(text: str | None) -> str:
+    """Mask any accidental API-key-like or Bearer patterns in logs or errors."""
+    if not text:
+        return ""
+    return _SECRET_PATTERN.sub("[REDACTED_SECRET]", text)
+
+
+@dataclass(frozen=True)
+class PrivacyDecision:
+    """Audit record describing whether external transmission was permitted."""
+
+    external_transmission_authorized: bool
+    provider: str
+    transmitted_fields: list[str] = field(default_factory=list)
+    reason: str = ""
+    policy_note: str = (
+        "External provider processing and retention follow the third-party provider's "
+        "configured API terms."
+    )
+
+
+class PrivacyGate:
+    """Enforces explicit opt-in consent and data minimization before external LLM calls."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+
+    def evaluate_external_request(
+        self,
+        *,
+        requested_provider: str,
+        request_allows_external: bool,
+        evidences_count: int,
+        history_turns_count: int,
+    ) -> PrivacyDecision:
+        """Authorize local mode silently, or enforce 3-factor consent for external providers."""
+        norm_provider = (requested_provider or "local").strip().lower()
+        if norm_provider == "local":
+            return PrivacyDecision(
+                external_transmission_authorized=False,
+                provider="local",
+                transmitted_fields=[],
+                reason="Local extractive generation does not transmit data externally.",
+            )
+
+        if not self._settings.allow_external_generation:
+            raise ExternalGenerationNotAuthorizedError(
+                "External generation is disabled by NEXUS_ALLOW_EXTERNAL_GENERATION=false.",
+                details={"provider": norm_provider, "config_enabled": False},
+            )
+
+        if not request_allows_external:
+            raise ExternalGenerationNotAuthorizedError(
+                "External generation requires explicit allow_external_generation=true on request.",
+                details={"provider": norm_provider, "request_authorized": False},
+            )
+
+        return PrivacyDecision(
+            external_transmission_authorized=True,
+            provider=norm_provider,
+            transmitted_fields=[
+                "system_instructions",
+                "user_question",
+                f"bounded_conversation_turns({history_turns_count})",
+                f"selected_evidence_text({evidences_count})",
+            ],
+            reason="Explicit configuration and per-request external transmission authorized.",
+        )
+
+    def minimize_evidence_for_external(
+        self, evidences: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Strip local filesystem paths, binaries, and DB metadata before outbound calls."""
+        minimized: list[dict[str, Any]] = []
+        for ev in evidences:
+            minimized.append(
+                {
+                    "evidence_id": ev["evidence_id"],
+                    "document_name": ev.get("source_filename", "document"),
+                    "page_number": ev.get("page_number"),
+                    "heading_path": ev.get("heading_path") or [],
+                    "text": ev["text"],
+                }
+            )
+        return minimized
