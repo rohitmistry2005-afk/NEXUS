@@ -5,7 +5,7 @@
 Phase 5 implements grounded Retrieval-Augmented Generation, persistent KB-scoped multi-turn conversations, server-verified SQLite citations, explicit privacy and external transmission controls, validated SSE streaming, and offline extractive fallback inside `C:\Projects\NEXUS`.
 
 - **Offline Local Extractive RAG**: Complete & End-to-End Verified (`pytest -v`, `verify_rag.py`, `evaluate_rag.py`, `benchmark_rag.py`).
-- **Google Gemini Integration (`google-genai==3.6.1`, `gemini-3.5-flash-lite`)**: Implemented & Deterministically Mock-Verified (success, JSON validation/repair fallback, `401`/`403`/`429`/timeout handling, RPM/RPD/concurrency limits, API-key sanitization). **Live Gemini API Verification Status**: **Pending** because `GEMINI_API_KEY` is not configured in the local `.env`/environment and `NEXUS_ALLOW_EXTERNAL_GENERATION=false` by default.
+- **Google Gemini Integration (`google-genai==3.6.1`, `gemini-3.5-flash-lite`)**: Complete & Live-Verified (`verify_gemini.py` -> `live_verification: "VERIFIED"`, direct provider `324` total tokens / `3556.29 ms`, end-to-end `/api/v1/chat` `268` input / `97` output / `365` total tokens with `1` valid citation, `fallback_reason: null`, unanswerable `ABSTAINED`, and live SSE `/api/v1/chat/stream` `VERIFIED`), alongside deterministic mocked unit/integration tests for `401`/`403`/`429`/timeout, JSON repair fallback, RPM/RPD/concurrency limits, and API-key sanitization.
 
 ## 2. Schema, Services & REST Endpoints Added
 
@@ -52,7 +52,7 @@ Measured on **28 local Markdown documents** (`24` primary NEXUS architecture doc
 ## 5. Verification Summary
 
 - `scripts/verify_rag.py`: `status: "VERIFIED"` (health, warmup, answerable chat, follow-up, cross-KB abstention, SSE stream, `HISTORICAL_STALE` on reprocess, `404` on source delete, `INTERRUPTED` restart recovery).
-- `scripts/verify_gemini.py`: `live_verification: "PENDING"` (`GEMINI_API_KEY` not configured; `NEXUS_ALLOW_EXTERNAL_GENERATION=false`).
+- `scripts/verify_gemini.py`: `live_verification: "VERIFIED"` (`gemini-3.5-flash-lite`, direct provider `238` in / `86` out / `324` total tokens, E2E RAG `/chat` `268` in / `97` out / `365` total tokens, `1` citation, `ABSTAINED`, SSE `VERIFIED`).
 - `scripts/verify_embedding_model.py`: `status: "VERIFIED"` (`9` files, `91,567,797` B).
 - `pip check`: `No broken requirements found.`
 - Directory footprint: `1,361,811,252` B (`1.2683 GB`); `C:\` free space `29.096 GB`.

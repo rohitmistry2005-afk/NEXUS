@@ -12,7 +12,7 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 3.1 | Ingestion Lifecycle Hardening & Indexing Preparation | Complete (Validated) |
 | Phase 4 | Embedding & Vector Intelligence | Complete (Validated) |
 | Phase 4.1 | Retrieval Lifecycle Hardening & RAG Preparation | Complete (Validated) |
-| Phase 5 | Core RAG & Generation Engine | Complete (Offline Extractive Verified); Gemini Live Verification Pending (`GEMINI_API_KEY` not configured) |
+| Phase 5 | Core RAG & Generation Engine | Complete (Validated — Local Extractive & Live Gemini Verified) |
 | Phase 6 | OCR & Visual Intelligence | Pending |
 | Phase 7 | Structured Data & Table Intelligence | Pending |
 | Phase 8 | Audio Intelligence | Pending |

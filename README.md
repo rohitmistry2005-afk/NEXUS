@@ -12,7 +12,7 @@ NEXUS is a local-first, resource-aware AI/ML knowledge intelligence engine built
 - **Phase 3.1**: Ingestion Lifecycle Hardening & Indexing Preparation (Complete)
 - **Phase 4**: Embedding & Vector Intelligence Engine (Complete)
 - **Phase 4.1**: Retrieval Lifecycle Hardening & RAG Preparation (Complete)
-- **Phase 5**: Core RAG & Generation Engine — Local Offline Extractive RAG Verified; Gemini External API Implemented & Mock-Verified (Live Gemini Verification Pending missing `GEMINI_API_KEY`)
+- **Phase 5**: Core RAG & Generation Engine (Complete — Offline Extractive RAG & Live Gemini `gemini-3.5-flash-lite` Verified)
 
 Phases 6+ (OCR, images/CLIP, tables, audio/Whisper, video, hybrid BM25 + RRF reranking, knowledge graphs, and frontend) remain deferred and are not installed.
 
@@ -88,5 +88,4 @@ Swagger / OpenAPI documentation: `http://127.0.0.1:8000/docs`.
 
 - Local single-user localhost backend only; no authentication or multi-tenant isolation.
 - Scanned image-only PDFs are flagged `OCR_REQUIRED` without fabricating text; OCR belongs to Phase 6.
-- Live Gemini generation verification remains **Pending** until `GEMINI_API_KEY` is provided (`NEXUS_ALLOW_EXTERNAL_GENERATION=true`).
 - Resource safeguards operate at the application level and cannot restrict external OS processes.

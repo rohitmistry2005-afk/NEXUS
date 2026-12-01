@@ -28,8 +28,12 @@ def isolated_settings(tmp_path: Path) -> Settings:
     """Provide an isolated Settings instance rooted in pytest tmp_path."""
     storage_dir = tmp_path / "storage"
     settings = Settings(
+        _env_file=None,
         project_root=tmp_path,
         env="testing",
+        generation_provider="local",
+        allow_external_generation=False,
+        gemini_api_key=None,
         storage_dir=storage_dir,
         database_path=storage_dir / "database" / "nexus_test.db",
         uploads_dir=storage_dir / "uploads",
