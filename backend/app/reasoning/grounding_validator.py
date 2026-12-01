@@ -114,10 +114,32 @@ class GroundingValidator:
                     "verify claim alignment manually."
                 )
 
-        if claims_without_citations > 0 or unverified_quotes:
+        # Enforce sentence-level citation presence on synthesized prose sentences (>=20 chars);
+        # allow multi-sentence verbatim evidence blocks explicitly prefixed with `[En] (source)`
+        uncited_sentences = 0
+        for line in payload.answer.strip().splitlines():
+            trimmed = line.strip()
+            if not trimmed:
+                continue
+            block_match = re.match(r"^\[(E\d+)\]\s+\([^)]+\)", trimmed)
+            if block_match and block_match.group(1).upper() in evidence_map:
+                continue
+            for seg in re.split(r"(?<=[.!?])\s+", trimmed):
+                seg_clean = seg.strip()
+                if len(seg_clean) < 20:
+                    continue
+                markers = [m.upper() for m in re.findall(r"\[(E\d+)\]", seg_clean)]
+                if not any(m in evidence_map for m in markers):
+                    uncited_sentences += 1
+
+        if claims_without_citations > 0 or unverified_quotes or uncited_sentences > 0:
             if claims_without_citations > 0:
                 warnings.append(
                     f"{claims_without_citations} claim(s) lacked explicit evidence identifiers."
+                )
+            if uncited_sentences > 0:
+                warnings.append(
+                    f"{uncited_sentences} substantive sentence(s) lacked explicit [En] citations."
                 )
             if unverified_quotes:
                 warnings.append(

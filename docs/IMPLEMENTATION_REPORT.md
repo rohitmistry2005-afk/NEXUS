@@ -12,7 +12,8 @@
 | Phase 3.1 — Ingestion Lifecycle Hardening | Complete | `content_generation`, UUIDv5 chunk identity, `LifecycleEvent` outbox, `0003`. |
 | Phase 4 — Embedding & Vector Intelligence Engine | Complete | CPU `all-MiniLM-L6-v2`, Qdrant local persistence, `0004`, semantic search. |
 | Phase 4.1 — Retrieval Lifecycle Hardening & RAG Preparation | Complete | Zero silent truncation, `ResultHydrator`, KB scoping, `dry_run=true` reconcile, warmup (`checkpoint-phase-4-1`). |
-| Phase 5 — Core RAG & Generation Engine | Complete (Validated) | `0005` migration, grounded RAG, `LocalExtractiveProvider`, live-verified `GeminiGenerationProvider` (`gemini-3.5-flash-lite`), `PrivacyGate`, SSE streaming, conversations & citations (`verify_rag.py`, `verify_gemini.py`, `evaluate_rag.py`, `benchmark_rag.py`). |
+| Phase 5 — Core RAG & Generation Engine | Complete (Validated) | `0005` migration, grounded RAG, `LocalExtractiveProvider`, live-verified `GeminiGenerationProvider` (`gemini-3.5-flash-lite`), `PrivacyGate`, SSE streaming, conversations & citations (`verify_rag.py`, `verify_gemini.py`, `verify_gemini_rag.py`, `evaluate_rag.py`, `benchmark_rag.py`). |
+| Phase 5.1 — RAG Reliability & Privacy Hardening | Complete (Validated) | `0006` migration; strict first-item context budget; pre-publish evidence revalidation; truthful `TransmissionStatus`; per-retry quota accounting; sentence grounding; abstention `1.0` recall (**53 passed**). |
 
 ## B. Detailed Phase Reports & Policies
 

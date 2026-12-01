@@ -149,7 +149,7 @@ def test_evidence_selector_deduplication_and_context_budget(isolated_settings: S
         update={
             "rag_default_evidence_chunks": 4,
             "rag_max_context_chars": 400,
-            "generation_max_input_tokens": 420,
+            "generation_max_input_tokens": 460,
             "rag_max_conversation_turns": 4,
         }
     )
@@ -207,7 +207,7 @@ def test_evidence_selector_deduplication_and_context_budget(isolated_settings: S
     )
     assert [e.evidence_id for e in built.evidences] == ["E1", "E2"]
     assert PromptManager().template_version == PROMPT_TEMPLATE_VERSION
-    assert built.estimated_input_tokens <= 420
+    assert built.estimated_input_tokens <= 460
 
 
 def test_local_extractive_provider_and_cancel(isolated_settings: Settings) -> None:

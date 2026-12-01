@@ -19,7 +19,7 @@ from backend.app.core.exceptions import (
     GenerationTimeoutError,
     InvalidProviderResponseError,
 )
-from backend.app.core.privacy import sanitize_secret_text
+from backend.app.core.privacy import TransmissionStatus, sanitize_secret_text
 from backend.app.providers.base import GenerationProvider
 from backend.app.providers.contracts import (
     GenerationRequest,
@@ -180,8 +180,10 @@ class GeminiGenerationProvider(GenerationProvider):
             )
 
         t0 = time.perf_counter()
+        attempts_made = 0
+        retries_made = 0
+        last_transmission = TransmissionStatus.FAILED_BEFORE_TRANSMISSION.value
         try:
-            self._reserve_rate_slot()
             client = self._get_client(api_key)
             model_name = request.model or self._settings.gemini_model
             contents = self._build_user_contents(request)
@@ -202,36 +204,104 @@ class GeminiGenerationProvider(GenerationProvider):
             last_exc: Exception | None = None
             for attempt in range(1, max_attempts + 1):
                 if cancel_event is not None and cancel_event.is_set():
-                    raise GenerationCancelledError("Gemini request cancelled locally.")
+                    raise GenerationCancelledError(
+                        "Gemini request cancelled locally.",
+                        details={
+                            "attempts_made": attempts_made,
+                            "retries_made": retries_made,
+                            "transmission_status": (
+                                last_transmission
+                                if attempts_made > 0
+                                else TransmissionStatus.FAILED_BEFORE_TRANSMISSION.value
+                            ),
+                        },
+                    )
+                try:
+                    # Every initial call AND every retry consumes an explicit rate-limit slot
+                    self._reserve_rate_slot()
+                except GenerationRateLimitExceededError as rl_exc:
+                    rl_exc.details.update(
+                        {
+                            "attempts_made": attempts_made,
+                            "retries_made": retries_made,
+                            "transmission_status": (
+                                last_transmission
+                                if attempts_made > 0
+                                else TransmissionStatus.FAILED_BEFORE_TRANSMISSION.value
+                            ),
+                        }
+                    )
+                    raise
+
+                attempts_made += 1
+                if attempt > 1:
+                    retries_made += 1
+                last_transmission = TransmissionStatus.ATTEMPTED.value
                 try:
                     raw = client.models.generate_content(
                         model=model_name,
                         contents=contents,
                         config=cfg,
                     )
-                    return self._parse_sdk_response(raw, model_name=model_name, started=t0)
+                    resp = self._parse_sdk_response(raw, model_name=model_name, started=t0)
+                    resp.attempts_made = attempts_made
+                    resp.retries_made = retries_made
+                    resp.transmission_status = TransmissionStatus.PROVIDER_RESPONSE_RECEIVED.value
+                    resp.transmitted_categories = [
+                        "system_instructions",
+                        "user_question",
+                        "bounded_history",
+                        "minimized_evidence",
+                    ]
+                    return resp
+                except InvalidProviderResponseError as parse_exc:
+                    parse_exc.details.update(
+                        {
+                            "attempts_made": attempts_made,
+                            "retries_made": retries_made,
+                            "transmission_status": (
+                                TransmissionStatus.PROVIDER_RESPONSE_RECEIVED.value
+                            ),
+                        }
+                    )
+                    raise
                 except (
                     GenerationAuthenticationError,
                     GenerationCancelledError,
                     GenerationRateLimitExceededError,
-                    InvalidProviderResponseError,
                 ):
                     raise
                 except Exception as exc:
-                    classified = self._classify_exception(exc)
-                    if not classified[1]:  # non-retryable
-                        raise classified[0] from exc
-                    last_exc = classified[0]
+                    classified_exc, retryable, retry_after = self._classify_exception(exc)
+                    if isinstance(classified_exc, GenerationTimeoutError):
+                        last_transmission = TransmissionStatus.TRANSMISSION_UNKNOWN.value
+                    else:
+                        last_transmission = TransmissionStatus.ATTEMPTED.value
+                    classified_exc.details.update(
+                        {
+                            "attempts_made": attempts_made,
+                            "retries_made": retries_made,
+                            "transmission_status": last_transmission,
+                        }
+                    )
+                    if not retryable:
+                        raise classified_exc from exc
+                    last_exc = classified_exc
                     if attempt < max_attempts:
                         backoff = min(8.0, (2 ** (attempt - 1)) * 0.75) + random.uniform(
                             0.05, 0.35
                         )
-                        delay = classified[2] or backoff
+                        delay = retry_after or backoff
                         if cancel_event is not None and cancel_event.wait(timeout=delay):
                             raise GenerationCancelledError(
-                                "Gemini retry cancelled before dispatch."
+                                "Gemini retry cancelled before dispatch.",
+                                details={
+                                    "attempts_made": attempts_made,
+                                    "retries_made": retries_made,
+                                    "transmission_status": last_transmission,
+                                },
                             ) from exc
-                        elif cancel_event is None:
+                        if cancel_event is None:
                             time.sleep(delay)
 
             assert last_exc is not None

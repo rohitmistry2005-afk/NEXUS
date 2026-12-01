@@ -35,6 +35,7 @@ class GenerationRepository:
         prompt_template_version: str,
         status: str = "PENDING",
         external_transmission_authorized: bool = False,
+        transmission_status: str = "NOT_AUTHORIZED",
     ) -> GenerationRun:
         run = GenerationRun(
             conversation_id=conversation_id,
@@ -47,6 +48,7 @@ class GenerationRepository:
             prompt_template_version=prompt_template_version,
             status=status,
             external_transmission_authorized=external_transmission_authorized,
+            transmission_status=transmission_status,
         )
         session.add(run)
         session.flush()

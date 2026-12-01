@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import ExternalGenerationNotAuthorizedError
 
 _SECRET_PATTERN = re.compile(r"(AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._-]+)")
+
+
+class TransmissionStatus(StrEnum):
+    NOT_AUTHORIZED = "NOT_AUTHORIZED"
+    AUTHORIZED_NOT_ATTEMPTED = "AUTHORIZED_NOT_ATTEMPTED"
+    ATTEMPTED = "ATTEMPTED"
+    PROVIDER_RESPONSE_RECEIVED = "PROVIDER_RESPONSE_RECEIVED"
+    TRANSMISSION_UNKNOWN = "TRANSMISSION_UNKNOWN"
+    FAILED_BEFORE_TRANSMISSION = "FAILED_BEFORE_TRANSMISSION"
 
 
 def sanitize_secret_text(text: str | None) -> str:
@@ -65,7 +75,10 @@ class PrivacyGate:
 
         if not request_allows_external:
             raise ExternalGenerationNotAuthorizedError(
-                "External generation requires explicit allow_external_generation=true on request.",
+                (
+                    "External generation requires explicit allow_external_generation=true "
+                    "on request."
+                ),
                 details={"provider": norm_provider, "request_authorized": False},
             )
 

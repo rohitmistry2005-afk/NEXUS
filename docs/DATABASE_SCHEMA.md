@@ -9,6 +9,7 @@
   - `0003_ingestion_lifecycle_hardening`: Adds `content_generation`, `lifecycle_events`, partial unique active ingestion index.
   - `0004_embedding_and_vector_schema`: Creates `embedding_models`, `source_index_states`, `vector_references`, active embedding index.
   - `0005_rag_generation_and_conversations`: Creates `conversations`, `messages`, `citations`, `generation_runs`, `generation_evidences`.
+  - `0006_rag_reliability_hardening`: Extends `generation_runs` with `transmission_status`, `provider_attempts_count`, `provider_retries_count`, `transmitted_evidence_count`, and `token_estimation_method`.
 
 ```mermaid
 erDiagram

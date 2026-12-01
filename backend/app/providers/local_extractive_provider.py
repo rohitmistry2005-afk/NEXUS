@@ -85,9 +85,7 @@ class LocalExtractiveProvider(GenerationProvider):
             )
 
         q_terms = {t for t in _TOKEN_RE.findall(request.question.lower()) if len(t) > 2}
-        lines: list[str] = [
-            "The following passages from your knowledge base are relevant to your question:"
-        ]
+        lines: list[str] = []
         claims: list[StructuredClaim] = []
         seen_norm_excerpts: set[str] = set()
 
@@ -114,6 +112,8 @@ class LocalExtractiveProvider(GenerationProvider):
             loc_str = ", ".join(loc_parts)
             lines.append(f"[{ev.evidence_id}] ({loc_str}) {excerpt}")
             claims.append(StructuredClaim(text=excerpt[:1500], evidence_ids=[ev.evidence_id]))
+            if len(claims) >= 3:
+                break
 
         if not claims:
             payload = StructuredGenerationPayload(

@@ -97,6 +97,10 @@ class ChatResponse(BaseModel):
     citations: list[CitationSummaryResponse] = Field(default_factory=list)
     grounding_status: str
     external_data_transmitted: bool
+    external_transmission_status: str = "NOT_AUTHORIZED"
+    external_attempts_count: int = 0
+    external_retries_count: int = 0
+    token_estimation_method: str | None = None
     fallback_reason: str | None = None
     usage: dict[str, int | None]
     timings: dict[str, float | None]
@@ -130,6 +134,11 @@ class GenerationRunResponse(BaseModel):
     total_latency_ms: float | None = None
     validation_status: str | None = None
     external_transmission_authorized: bool
+    transmission_status: str = "NOT_AUTHORIZED"
+    provider_attempts_count: int = 0
+    provider_retries_count: int = 0
+    transmitted_evidence_count: int = 0
+    token_estimation_method: str | None = None
     fallback_reason: str | None = None
     error_code: str | None = None
     error_message: str | None = None

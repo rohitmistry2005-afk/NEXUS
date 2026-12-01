@@ -81,4 +81,8 @@ class GenerationResponse:
     warnings: list[str] = field(default_factory=list)
     error_code: str | None = None
     error_message: str | None = None
+    attempts_made: int = 0
+    retries_made: int = 0
+    transmission_status: str = "NOT_AUTHORIZED"
+    transmitted_categories: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)

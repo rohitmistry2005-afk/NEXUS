@@ -198,6 +198,7 @@ async def stream_rag_events(
                     "generation_mode": res["generation_mode"],
                     "grounding_status": res["grounding_status"],
                     "external_data_transmitted": res["external_data_transmitted"],
+                    "external_transmission_status": res.get("external_transmission_status"),
                     "fallback_reason": res["fallback_reason"],
                     "timings": res["timings"],
                     "usage": res["usage"],

@@ -67,6 +67,13 @@ class GenerationRun(Base):
     external_transmission_authorized: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )
+    transmission_status: Mapped[str] = mapped_column(
+        String(48), nullable=False, default="NOT_AUTHORIZED"
+    )
+    provider_attempts_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    provider_retries_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    transmitted_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    token_estimation_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
     fallback_reason: Mapped[str | None] = mapped_column(String(256), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

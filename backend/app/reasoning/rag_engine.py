@@ -10,13 +10,15 @@ from typing import Any
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
     CitationValidationError,
+    ContextBudgetExceededError,
     ExternalGenerationNotAuthorizedError,
     GenerationCancelledError,
     GenerationProviderUnavailableError,
     GenerationRateLimitExceededError,
     InvalidProviderResponseError,
+    NexusError,
 )
-from backend.app.core.privacy import PrivacyDecision, PrivacyGate
+from backend.app.core.privacy import PrivacyDecision, PrivacyGate, TransmissionStatus
 from backend.app.database.session import DatabaseManager
 from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.contracts import (
@@ -38,6 +40,14 @@ from backend.app.reasoning.prompt_manager import PromptManager
 from backend.app.reasoning.query_processor import QueryProcessor
 from backend.app.services.search_service import SearchService
 
+_TRANSMISSION_OCCURRED_STATES = frozenset(
+    {
+        TransmissionStatus.ATTEMPTED.value,
+        TransmissionStatus.PROVIDER_RESPONSE_RECEIVED.value,
+        TransmissionStatus.TRANSMISSION_UNKNOWN.value,
+    }
+)
+
 
 @dataclass
 class RAGPipelineOutcome:
@@ -51,6 +61,11 @@ class RAGPipelineOutcome:
     prompt_template_version: str
     grounding_status: str
     external_data_transmitted: bool
+    transmission_status: str
+    provider_attempts_count: int
+    provider_retries_count: int
+    transmitted_evidence_count: int
+    token_estimation_method: str | None
     privacy_decision: PrivacyDecision
     fallback_reason: str | None
     retrieved_candidate_count: int
@@ -65,6 +80,42 @@ class RAGPipelineOutcome:
     total_latency_ms: float
     warnings: list[str] = field(default_factory=list)
     abstention_reason: str | None = None
+
+
+def _check_cancelled(cancel_event: threading.Event | None, stage: str) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise GenerationCancelledError(f"RAG generation cancelled during {stage}.")
+
+
+def _merge_transmission_state(
+    *,
+    requested_provider: str,
+    primary_attempts: int,
+    primary_retries: int,
+    primary_status: str,
+    repair_attempts: int = 0,
+    repair_retries: int = 0,
+    repair_status: str | None = None,
+) -> tuple[bool, str, int, int]:
+    total_attempts = primary_attempts + repair_attempts
+    total_retries = primary_retries + repair_retries
+    if requested_provider == "local":
+        return False, TransmissionStatus.NOT_AUTHORIZED.value, total_attempts, total_retries
+
+    states = [primary_status]
+    if repair_status:
+        states.append(repair_status)
+    if TransmissionStatus.PROVIDER_RESPONSE_RECEIVED.value in states:
+        final_status = TransmissionStatus.PROVIDER_RESPONSE_RECEIVED.value
+    elif TransmissionStatus.TRANSMISSION_UNKNOWN.value in states:
+        final_status = TransmissionStatus.TRANSMISSION_UNKNOWN.value
+    elif TransmissionStatus.ATTEMPTED.value in states or total_attempts > 0:
+        final_status = TransmissionStatus.ATTEMPTED.value
+    else:
+        final_status = TransmissionStatus.FAILED_BEFORE_TRANSMISSION.value
+
+    transmitted = (final_status in _TRANSMISSION_OCCURRED_STATES) or total_attempts > 0
+    return transmitted, final_status, total_attempts, total_retries
 
 
 class RAGEngine:
@@ -110,9 +161,9 @@ class RAGEngine:
     ) -> RAGPipelineOutcome:
         started = time.perf_counter()
         requested_provider = (provider_id or self._settings.generation_provider).strip().lower()
-        # Validate provider key up front so invalid providers reject cleanly
         self._providers.get(requested_provider)
 
+        _check_cancelled(cancel_event, "pre_retrieval")
         if progress_cb:
             progress_cb("RETRIEVING", {"request_id": request_id})
 
@@ -125,15 +176,19 @@ class RAGEngine:
         )
         warnings: list[str] = list(prepared.warnings)
 
-        if cancel_event is not None and cancel_event.is_set():
-            raise GenerationCancelledError("RAG request cancelled prior to retrieval.")
+        _check_cancelled(cancel_event, "post_query_prep")
 
-        # 2. Enforce Privacy Gate BEFORE any external processing
+        # 2. Enforce Privacy Gate BEFORE any retrieval/external processing
         privacy_decision = self._privacy.evaluate_external_request(
             requested_provider=requested_provider,
             request_allows_external=allow_external_generation,
             evidences_count=0,
             history_turns_count=len(recent_messages or []),
+        )
+        initial_tx_status = (
+            TransmissionStatus.AUTHORIZED_NOT_ATTEMPTED.value
+            if privacy_decision.external_transmission_authorized
+            else TransmissionStatus.NOT_AUTHORIZED.value
         )
 
         # 3. Scoped semantic retrieval (SQLite authoritative hydration)
@@ -159,15 +214,16 @@ class RAGEngine:
                 },
             )
 
-        if cancel_event is not None and cancel_event.is_set():
-            raise GenerationCancelledError("RAG request cancelled after retrieval.")
+        _check_cancelled(cancel_event, "post_retrieval")
 
-        # 4. Select deduplicated evidence & handle empty retrieval abstention
+        # 4. Select deduplicated compatible evidence & handle empty retrieval abstention
         if progress_cb:
             progress_cb("BUILDING_CONTEXT", {"request_id": request_id})
         sel = self._selector.select(
             search_res["results"],
             max_chunks=top_k or self._settings.rag_default_evidence_chunks,
+            question=prepared.retrieval_query,
+            require_compatibility=True,
         )
         warnings.extend(sel.warnings)
 
@@ -187,6 +243,11 @@ class RAGEngine:
                 prompt_template_version=self._prompts.template_version,
                 grounding_status=GroundingStatus.INSUFFICIENT_EVIDENCE.value,
                 external_data_transmitted=False,
+                transmission_status=initial_tx_status,
+                provider_attempts_count=0,
+                provider_retries_count=0,
+                transmitted_evidence_count=0,
+                token_estimation_method=None,
                 privacy_decision=privacy_decision,
                 fallback_reason=None,
                 retrieved_candidate_count=int(search_res["total_candidates"]),
@@ -203,7 +264,7 @@ class RAGEngine:
                 abstention_reason=abst.reason_code.value,
             )
 
-        # 5. Construct bounded evidence context
+        # 5. Construct strict budgeted context
         system_instructions = self._prompts.get_system_instructions()
         built = self._context_builder.build(
             question=prepared.original_question,
@@ -212,16 +273,18 @@ class RAGEngine:
             system_instructions=system_instructions,
         )
         warnings.extend(built.warnings)
+        _check_cancelled(cancel_event, "context_ready")
+
         if progress_cb:
             progress_cb(
                 "CONTEXT_READY",
                 {
                     "evidence_count": len(built.evidences),
                     "estimated_input_tokens": built.estimated_input_tokens,
+                    "token_estimation_method": built.token_estimation_method,
                 },
             )
 
-        # Update privacy audit record with actual transmitted counts
         privacy_decision = self._privacy.evaluate_external_request(
             requested_provider=requested_provider,
             request_allows_external=allow_external_generation,
@@ -229,7 +292,7 @@ class RAGEngine:
             history_turns_count=len(built.conversation_history),
         )
 
-        # 6. Execute generation via provider abstraction with safe local fallback
+        # 6. Execute generation via provider abstraction with truthful transmission audit
         provider = self._providers.get(requested_provider)
         gen_req = GenerationRequest(
             request_id=request_id,
@@ -243,17 +306,33 @@ class RAGEngine:
             correlation_id=correlation_id,
         )
 
+        _check_cancelled(cancel_event, "pre_generation")
         if progress_cb:
             progress_cb("GENERATING", {"provider": requested_provider})
 
         fallback_reason: str | None = None
-        external_transmitted = False
+        primary_attempts = 0
+        primary_retries = 0
+        primary_tx_status = (
+            TransmissionStatus.AUTHORIZED_NOT_ATTEMPTED.value
+            if provider.is_external
+            else TransmissionStatus.NOT_AUTHORIZED.value
+        )
+        transmitted_ev_count = len(built.evidences) if provider.is_external else 0
+
         try:
             gen_resp = provider.generate(gen_req, cancel_event=cancel_event)
-            external_transmitted = provider.is_external
+            primary_attempts = gen_resp.attempts_made or (1 if provider.is_external else 0)
+            primary_retries = gen_resp.retries_made
+            if provider.is_external:
+                primary_tx_status = (
+                    gen_resp.transmission_status
+                    or TransmissionStatus.PROVIDER_RESPONSE_RECEIVED.value
+                )
         except (
             GenerationCancelledError,
             ExternalGenerationNotAuthorizedError,
+            ContextBudgetExceededError,
         ):
             raise
         except (
@@ -263,28 +342,61 @@ class RAGEngine:
         ) as exc:
             if requested_provider == "local":
                 raise
-            # External failure fallback cleanly reported
+            primary_attempts = int(exc.details.get("attempts_made", 0))
+            primary_retries = int(exc.details.get("retries_made", 0))
+            primary_tx_status = str(
+                exc.details.get(
+                    "transmission_status",
+                    TransmissionStatus.FAILED_BEFORE_TRANSMISSION.value,
+                )
+            )
             fallback_reason = f"{exc.error_code}: {exc.message}"
             warnings.append(
                 f"External provider '{requested_provider}' failed ({exc.error_code}); "
                 "fell back explicitly to local extractive mode."
             )
+            _check_cancelled(cancel_event, "fallback_generation")
             local_provider = self._providers.get("local")
             gen_resp = local_provider.generate(gen_req, cancel_event=cancel_event)
-            external_transmitted = False
+        except NexusError as exc:
+            # Attach transmission details cleanly before propagating 401/504
+            if requested_provider != "local" and "attempts_made" not in exc.details:
+                exc.details["attempts_made"] = primary_attempts
+                exc.details["retries_made"] = primary_retries
+                exc.details["transmission_status"] = primary_tx_status
+            raise
 
+        _check_cancelled(cancel_event, "post_generation")
         if progress_cb:
             progress_cb("VALIDATING", {"provider": gen_resp.provider})
 
         # 7. Validate structured response + citations (at most 1 bounded repair if invalid)
-        outcome_payload, grounding_res, cited_ids, gen_resp = self._validate_or_repair(
-            gen_req=gen_req,
-            gen_resp=gen_resp,
-            built=built,
-            knowledge_base_id=knowledge_base_id,
-            provider_used=gen_resp.provider,
-            cancel_event=cancel_event,
-            warnings=warnings,
+        outcome_payload, grounding_res, cited_ids, gen_resp, repair_meta = (
+            self._validate_or_repair(
+                gen_req=gen_req,
+                gen_resp=gen_resp,
+                built=built,
+                knowledge_base_id=knowledge_base_id,
+                provider_used=gen_resp.provider,
+                cancel_event=cancel_event,
+                warnings=warnings,
+            )
+        )
+        _check_cancelled(cancel_event, "post_validation")
+
+        (
+            external_transmitted,
+            final_tx_status,
+            total_attempts,
+            total_retries,
+        ) = _merge_transmission_state(
+            requested_provider=requested_provider,
+            primary_attempts=primary_attempts,
+            primary_retries=primary_retries,
+            primary_status=primary_tx_status,
+            repair_attempts=repair_meta["attempts"],
+            repair_retries=repair_meta["retries"],
+            repair_status=repair_meta["transmission_status"],
         )
 
         if grounding_res.status == GroundingStatus.INSUFFICIENT_EVIDENCE:
@@ -302,6 +414,11 @@ class RAGEngine:
                 prompt_template_version=self._prompts.template_version,
                 grounding_status=grounding_res.status.value,
                 external_data_transmitted=external_transmitted,
+                transmission_status=final_tx_status,
+                provider_attempts_count=total_attempts,
+                provider_retries_count=total_retries,
+                transmitted_evidence_count=transmitted_ev_count if external_transmitted else 0,
+                token_estimation_method=built.token_estimation_method,
                 privacy_decision=privacy_decision,
                 fallback_reason=fallback_reason,
                 retrieved_candidate_count=int(search_res["total_candidates"]),
@@ -322,12 +439,12 @@ class RAGEngine:
             GroundingStatus.INVALID_CITATIONS,
             GroundingStatus.VALIDATION_FAILED,
         ):
-            # Safe extractive fallback when LLM citations fail validation even after bounded repair
             fallback_reason = fallback_reason or f"GROUNDING_FALLBACK:{grounding_res.status.value}"
             warnings.append(
                 f"Provider output failed structural grounding ({grounding_res.status.value}); "
                 "delivered validated local extractive fallback."
             )
+            _check_cancelled(cancel_event, "grounding_fallback")
             local_resp = self._providers.get("local").generate(gen_req, cancel_event=cancel_event)
             local_payload = local_resp.structured_payload
             assert local_payload is not None
@@ -346,6 +463,11 @@ class RAGEngine:
                 prompt_template_version=self._prompts.template_version,
                 grounding_status=grounding_res.status.value,
                 external_data_transmitted=external_transmitted,
+                transmission_status=final_tx_status,
+                provider_attempts_count=total_attempts,
+                provider_retries_count=total_retries,
+                transmitted_evidence_count=transmitted_ev_count if external_transmitted else 0,
+                token_estimation_method=built.token_estimation_method,
                 privacy_decision=privacy_decision,
                 fallback_reason=fallback_reason,
                 retrieved_candidate_count=int(search_res["total_candidates"]),
@@ -372,6 +494,11 @@ class RAGEngine:
             prompt_template_version=self._prompts.template_version,
             grounding_status=grounding_res.status.value,
             external_data_transmitted=external_transmitted,
+            transmission_status=final_tx_status,
+            provider_attempts_count=total_attempts,
+            provider_retries_count=total_retries,
+            transmitted_evidence_count=transmitted_ev_count if external_transmitted else 0,
+            token_estimation_method=built.token_estimation_method,
             privacy_decision=privacy_decision,
             fallback_reason=fallback_reason,
             retrieved_candidate_count=int(search_res["total_candidates"]),
@@ -397,7 +524,13 @@ class RAGEngine:
         provider_used: str,
         cancel_event: threading.Event | None,
         warnings: list[str],
-    ) -> tuple[StructuredGenerationPayload, GroundingResult, list[str], GenerationResponse]:
+    ) -> tuple[
+        StructuredGenerationPayload,
+        GroundingResult,
+        list[str],
+        GenerationResponse,
+        dict[str, Any],
+    ]:
         payload = gen_resp.structured_payload or StructuredGenerationPayload(
             answer=gen_resp.content,
             claims=[],
@@ -408,16 +541,24 @@ class RAGEngine:
             evidence_map=built.evidence_map,
             knowledge_base_id=knowledge_base_id,
         )
+        repair_meta: dict[str, Any] = {
+            "attempts": 0,
+            "retries": 0,
+            "transmission_status": None,
+        }
         if grounding_res.status in (
             GroundingStatus.INVALID_CITATIONS,
             GroundingStatus.VALIDATION_FAILED,
         ) and provider_used != "local":
-            # At most one bounded regeneration attempt if external citations are invalid
+            _check_cancelled(cancel_event, "pre_repair")
             warnings.append("Retried external generation once due to invalid/missing citations.")
             try:
                 repair_resp = self._providers.get(provider_used).generate(
                     gen_req, cancel_event=cancel_event
                 )
+                repair_meta["attempts"] = repair_resp.attempts_made or 1
+                repair_meta["retries"] = repair_resp.retries_made + 1
+                repair_meta["transmission_status"] = repair_resp.transmission_status
                 repair_payload = repair_resp.structured_payload or StructuredGenerationPayload(
                     answer=repair_resp.content,
                     claims=[],
@@ -430,7 +571,19 @@ class RAGEngine:
                 payload = repair_payload
                 grounding_res = repair_grounding
                 gen_resp = repair_resp
+            except GenerationCancelledError:
+                raise
+            except NexusError as exc:
+                repair_meta["attempts"] = int(exc.details.get("attempts_made", 0))
+                repair_meta["retries"] = int(exc.details.get("retries_made", 0))
+                repair_meta["transmission_status"] = exc.details.get(
+                    "transmission_status",
+                    TransmissionStatus.FAILED_BEFORE_TRANSMISSION.value,
+                )
+                warnings.append(f"Bounded citation repair retry failed: {exc}")
             except Exception as exc:
+                repair_meta["attempts"] = 1
+                repair_meta["transmission_status"] = TransmissionStatus.ATTEMPTED.value
                 warnings.append(f"Bounded citation repair retry failed: {exc}")
 
         cited_ids: list[str] = []
@@ -447,4 +600,4 @@ class RAGEngine:
                     invalid_evidence_ids=grounding_res.invalid_evidence_ids,
                 )
 
-        return payload, grounding_res, cited_ids, gen_resp
+        return payload, grounding_res, cited_ids, gen_resp, repair_meta

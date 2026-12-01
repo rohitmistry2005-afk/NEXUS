@@ -15,12 +15,17 @@ from backend.app.core.exceptions import (
     ConversationNotFoundError,
     ConversationScopeMismatchError,
     EntityNotFoundError,
+    EvidenceUnavailableError,
     GenerationCancelledError,
     GenerationConflictError,
     NexusError,
 )
 from backend.app.core.logging import get_logger
-from backend.app.core.privacy import sanitize_secret_text
+from backend.app.core.privacy import TransmissionStatus, sanitize_secret_text
+from backend.app.database.models.chunk import Chunk
+from backend.app.database.models.embedding_model import SourceIndexState, VectorReference
+from backend.app.database.models.knowledge_base import KnowledgeBase
+from backend.app.database.models.source import Source
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.conversation_repository import ConversationRepository
 from backend.app.database.repositories.generation_repository import GenerationRepository
@@ -175,6 +180,15 @@ class GenerationManager:
                         and self._settings.allow_external_generation
                         and allow_external_generation
                     ),
+                    transmission_status=(
+                        TransmissionStatus.AUTHORIZED_NOT_ATTEMPTED.value
+                        if (
+                            requested_provider != "local"
+                            and self._settings.allow_external_generation
+                            and allow_external_generation
+                        )
+                        else TransmissionStatus.NOT_AUTHORIZED.value
+                    ),
                 )
             except IntegrityError as exc:
                 raise GenerationConflictError(
@@ -226,6 +240,7 @@ class GenerationManager:
                 status="FAILED",
                 error_code=exc.error_code,
                 error_message=sanitize_secret_text(exc.message),
+                transmission_details=exc.details,
             )
             raise
         except Exception as exc:
@@ -242,13 +257,62 @@ class GenerationManager:
             with self._active_lock:
                 self._active_cancels.pop(req_id, None)
 
-        # Phase C: Persist finalized GenerationRun, Evidence links, Message, and Citations
+        # Phase C: Atomically revalidate cancellation, lifecycle state & citations before publish
         now = datetime.now(UTC)
         persisted_citations: list[dict[str, Any]] = []
         with self._db.session_scope() as session:
             run_row = self._gen_repo.get_by_id(session, run_id)
             msg_row = self._msg_repo.get_by_id(session, assistant_msg_id)
             conv_row = self._conv_repo.get_by_id(session, active_conv_id)
+
+            if cancel_ev.is_set() or (
+                run_row is not None
+                and run_row.status in ("CANCELLED", "INTERRUPTED", "FAILED")
+            ):
+                if run_row is not None and run_row.status not in ("CANCELLED", "INTERRUPTED"):
+                    run_row.status = "CANCELLED"
+                    run_row.error_code = "GENERATION_CANCELLED"
+                    run_row.error_message = "Generation cancelled before final publication."
+                    run_row.transmission_status = outcome.transmission_status
+                    run_row.provider_attempts_count = outcome.provider_attempts_count
+                    run_row.provider_retries_count = outcome.provider_retries_count
+                    run_row.transmitted_evidence_count = outcome.transmitted_evidence_count
+                    run_row.completed_at = now
+                if msg_row is not None and msg_row.status == "PENDING":
+                    self._msg_repo.update_state(session, msg_row, content="", status="CANCELLED")
+                raise GenerationCancelledError(
+                    "Generation cancelled prior to final publication.",
+                    details={"request_id": req_id},
+                )
+
+            # Authoritative pre-publication revalidation against SQLite active state
+            if (
+                outcome.built_context is not None
+                and outcome.cited_evidence_ids
+                and outcome.status == "COMPLETED"
+            ):
+                invalid_reason = self._revalidate_published_evidences(
+                    session=session,
+                    knowledge_base_id=knowledge_base_id,
+                    cited_evidence_ids=outcome.cited_evidence_ids,
+                    evidence_map=outcome.built_context.evidence_map,
+                )
+                if invalid_reason is not None:
+                    if run_row is not None:
+                        run_row.status = "FAILED"
+                        run_row.error_code = "STALE_OR_DELETED_EVIDENCE"
+                        run_row.error_message = invalid_reason
+                        run_row.transmission_status = outcome.transmission_status
+                        run_row.provider_attempts_count = outcome.provider_attempts_count
+                        run_row.provider_retries_count = outcome.provider_retries_count
+                        run_row.transmitted_evidence_count = outcome.transmitted_evidence_count
+                        run_row.completed_at = now
+                    if msg_row is not None:
+                        self._msg_repo.update_state(session, msg_row, content="", status="FAILED")
+                    raise EvidenceUnavailableError(
+                        invalid_reason,
+                        details={"request_id": req_id, "knowledge_base_id": knowledge_base_id},
+                    )
 
             if run_row is not None:
                 run_row.provider = outcome.provider
@@ -265,6 +329,11 @@ class GenerationManager:
                 run_row.total_latency_ms = outcome.total_latency_ms
                 run_row.validation_status = outcome.grounding_status
                 run_row.external_transmission_authorized = outcome.external_data_transmitted
+                run_row.transmission_status = outcome.transmission_status
+                run_row.provider_attempts_count = outcome.provider_attempts_count
+                run_row.provider_retries_count = outcome.provider_retries_count
+                run_row.transmitted_evidence_count = outcome.transmitted_evidence_count
+                run_row.token_estimation_method = outcome.token_estimation_method
                 run_row.fallback_reason = outcome.fallback_reason
                 run_row.completed_at = now
 
@@ -366,6 +435,10 @@ class GenerationManager:
             "citations": persisted_citations,
             "grounding_status": outcome.grounding_status,
             "external_data_transmitted": outcome.external_data_transmitted,
+            "external_transmission_status": outcome.transmission_status,
+            "external_attempts_count": outcome.provider_attempts_count,
+            "external_retries_count": outcome.provider_retries_count,
+            "token_estimation_method": outcome.token_estimation_method,
             "fallback_reason": outcome.fallback_reason,
             "usage": {
                 "input_tokens": outcome.input_tokens,
@@ -425,6 +498,10 @@ class GenerationManager:
             ],
             "grounding_status": run.validation_status or "STRUCTURALLY_VALID",
             "external_data_transmitted": run.external_transmission_authorized,
+            "external_transmission_status": run.transmission_status,
+            "external_attempts_count": run.provider_attempts_count,
+            "external_retries_count": run.provider_retries_count,
+            "token_estimation_method": run.token_estimation_method,
             "fallback_reason": run.fallback_reason,
             "usage": {
                 "input_tokens": run.input_tokens,
@@ -440,6 +517,59 @@ class GenerationManager:
             "abstention_reason": None,
         }
 
+    def _revalidate_published_evidences(
+        self,
+        *,
+        session,
+        knowledge_base_id: str,
+        cited_evidence_ids: list[str],
+        evidence_map: dict[str, dict[str, Any]],
+    ) -> str | None:
+        """Authoritatively verify cited evidence remained valid & un-replaced before publication."""
+        kb = session.get(KnowledgeBase, knowledge_base_id)
+        if kb is None or kb.status != "ACTIVE":
+            return "Knowledge base is no longer active."
+
+        for eid in cited_evidence_ids:
+            ev = evidence_map.get(eid)
+            if ev is None:
+                return f"Missing evidence record for '{eid}' during final validation."
+            src = session.get(Source, str(ev["source_id"]))
+            if src is None or src.status in ("DELETING", "FAILED", "CANCELLED"):
+                return (
+                    f"Source '{ev.get('source_filename')}' was deleted or invalidated during "
+                    "generation."
+                )
+            if int(src.content_generation) != int(ev["content_generation"]):
+                return (
+                    f"Source '{ev.get('source_filename')}' was reprocessed during generation "
+                    f"(generation {ev['content_generation']} -> {src.content_generation})."
+                )
+            chk = session.get(Chunk, str(ev["chunk_id"]))
+            if chk is None or chk.content_hash != ev.get("chunk_content_hash"):
+                return (
+                    f"Cited chunk in '{ev.get('source_filename')}' changed or was removed "
+                    "during generation."
+                )
+            idx_state = session.query(SourceIndexState).filter_by(source_id=src.id).first()
+            if (
+                idx_state is not None
+                and idx_state.active_content_generation != int(ev["content_generation"])
+            ):
+                return f"Vector index generation for '{ev.get('source_filename')}' became stale."
+            vref = (
+                session.query(VectorReference)
+                .filter_by(
+                    chunk_id=chk.id,
+                    content_generation=int(ev["content_generation"]),
+                    index_status="PUBLISHED",
+                )
+                .first()
+            )
+            if vref is None:
+                return f"Published vector reference for '{ev.get('source_filename')}' disappeared."
+        return None
+
     def _finalize_terminal_failure(
         self,
         *,
@@ -449,6 +579,7 @@ class GenerationManager:
         status: str,
         error_code: str,
         error_message: str,
+        transmission_details: dict[str, Any] | None = None,
     ) -> None:
         now = datetime.now(UTC)
         with self._db.session_scope() as session:
@@ -457,6 +588,19 @@ class GenerationManager:
                 run_row.status = status
                 run_row.error_code = error_code
                 run_row.error_message = error_message[:1500]
+                if transmission_details:
+                    if "transmission_status" in transmission_details:
+                        run_row.transmission_status = str(
+                            transmission_details["transmission_status"]
+                        )
+                    if "attempts_made" in transmission_details:
+                        run_row.provider_attempts_count = int(
+                            transmission_details["attempts_made"]
+                        )
+                    if "retries_made" in transmission_details:
+                        run_row.provider_retries_count = int(
+                            transmission_details["retries_made"]
+                        )
                 run_row.completed_at = now
             msg_row = self._msg_repo.get_by_id(session, assistant_msg_id)
             if msg_row is not None and msg_row.status == "PENDING":
@@ -602,6 +746,11 @@ class GenerationManager:
                 "total_latency_ms": run.total_latency_ms,
                 "validation_status": run.validation_status,
                 "external_transmission_authorized": run.external_transmission_authorized,
+                "transmission_status": run.transmission_status,
+                "provider_attempts_count": run.provider_attempts_count,
+                "provider_retries_count": run.provider_retries_count,
+                "transmitted_evidence_count": run.transmitted_evidence_count,
+                "token_estimation_method": run.token_estimation_method,
                 "fallback_reason": run.fallback_reason,
                 "error_code": run.error_code,
                 "error_message": run.error_message,
