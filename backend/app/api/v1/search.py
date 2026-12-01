@@ -23,5 +23,6 @@ def semantic_search(
         source_ids=[str(sid) for sid in payload.source_ids] if payload.source_ids else None,
         file_types=payload.file_types,
         min_score=payload.min_score,
+        require_kb_scope=payload.require_kb_scope,
     )
     return SemanticSearchResponse(**res)

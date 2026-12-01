@@ -80,5 +80,11 @@ class SystemService:
             "models": self._models.list_models(),
         }
 
+    def warmup_model(self, model_id: str) -> dict[str, Any]:
+        return {
+            "model": self._models.warmup_model(model_id),
+            "cache_accounting": self._models.get_cache_accounting(),
+        }
+
     def get_workers(self) -> dict[str, Any]:
         return self._workers.get_worker_status()

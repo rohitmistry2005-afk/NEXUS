@@ -246,8 +246,11 @@ class IndexService:
             "consistency": audit,
         }
 
-    def reconcile_vectors(self, *, dry_run: bool = False) -> dict[str, Any]:
-        """Run full SQLite <-> Qdrant reconciliation (repairing orphans and stale states)."""
-        if not isinstance(dry_run, bool):
+    def reconcile_vectors(self, *, dry_run: bool | None = None) -> dict[str, Any]:
+        """Run SQLite <-> Qdrant consistency check (defaults to safe non-mutating dry_run)."""
+        effective_dry_run = (
+            self._settings.reconciliation_default_dry_run if dry_run is None else dry_run
+        )
+        if not isinstance(effective_dry_run, bool):
             raise ValidationError("dry_run must be a boolean.")
-        return self._reconciler.reconcile(dry_run=dry_run)
+        return self._reconciler.reconcile(dry_run=effective_dry_run)

@@ -210,6 +210,9 @@ class WorkerManager:
         )
 
         def _runner() -> None:
+            prev_owner = (
+                self._resource_guard.bind_thread_owner(worker_id) if is_heavy else None
+            )
             worker.state = WorkerState.RUNNING
             start_monotonic = time.monotonic()
             now_utc = datetime.now(UTC).isoformat()
@@ -223,10 +226,16 @@ class WorkerManager:
             res_holder: list[Any] = []
 
             def _exec_target() -> None:
+                exec_prev = (
+                    self._resource_guard.bind_thread_owner(worker_id) if is_heavy else None
+                )
                 try:
                     res_holder.append(task_fn(ctx))
                 except BaseException as exc:
                     exc_holder.append(exc)
+                finally:
+                    if is_heavy:
+                        self._resource_guard.bind_thread_owner(exec_prev)
 
             exec_thread = threading.Thread(
                 target=_exec_target,
@@ -270,6 +279,7 @@ class WorkerManager:
                 worker.duration_seconds = round(time.monotonic() - start_monotonic, 3)
                 worker.completed_at_utc = datetime.now(UTC).isoformat()
                 if is_heavy:
+                    self._resource_guard.bind_thread_owner(prev_owner)
                     self._resource_guard.release_heavy_worker_slot(worker_id)
                 self._resource_guard.release_job_reservation(job_id)
                 worker.done_event.set()

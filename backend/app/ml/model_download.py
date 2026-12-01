@@ -267,6 +267,29 @@ def verify_local_embedding_model(settings: Settings) -> ModelVerificationResult:
             )
         total_size += actual_size
 
+    try:
+        sb_cfg = json.loads((model_dir / "sentence_bert_config.json").read_text(encoding="utf-8"))
+        configured_seq = int(sb_cfg.get("max_seq_length", 0))
+        if configured_seq > 0 and settings.embedding_max_sequence_length > configured_seq:
+            return ModelVerificationResult(
+                verified=False,
+                status="UNAVAILABLE",
+                model_dir=model_dir,
+                manifest_path=manifest_path,
+                reason=(
+                    f"Configured max sequence length ({settings.embedding_max_sequence_length}) "
+                    f"exceeds sentence_bert_config.json max_seq_length ({configured_seq})."
+                ),
+            )
+    except Exception as exc:
+        return ModelVerificationResult(
+            verified=False,
+            status="UNAVAILABLE",
+            model_dir=model_dir,
+            manifest_path=manifest_path,
+            reason=f"sentence_bert_config.json validation failed: {exc}",
+        )
+
     return ModelVerificationResult(
         verified=True,
         status="VERIFIED",

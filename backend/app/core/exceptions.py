@@ -214,3 +214,13 @@ class VectorConsistencyError(NexusError):
     http_status = 409
 
 
+class TokenLimitExceededError(NexusError):
+    error_code = "TOKEN_LIMIT_EXCEEDED"
+    http_status = 422
+
+
+class RetrievalScopeError(NexusError):
+    error_code = "RETRIEVAL_SCOPE_ERROR"
+    http_status = 422
+
+

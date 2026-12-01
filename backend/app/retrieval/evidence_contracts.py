@@ -1,0 +1,74 @@
+"""Typed retrieval and provenance contracts for Phase 4.1 semantic search and Phase 5 RAG."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class RetrievedEvidence:
+    """Authoritatively hydrated chunk evidence validated against SQLite metadata and generations."""
+
+    rank: int
+    score: float
+    chunk_id: str
+    source_id: str
+    knowledge_base_id: str
+    source_filename: str
+    media_type: str
+    file_extension: str
+    text: str
+    token_count: int
+    sequence_index: int
+    content_generation: int
+    active_index_generation: int
+    model_version: str
+    model_revision: str
+    chunk_content_hash: str
+    normalized_start_offset: int
+    normalized_end_offset: int
+    qdrant_point_id: str
+    contributing_content_unit_ids: list[str] = field(default_factory=list)
+    page_number: int | None = None
+    paragraph_index: int | None = None
+    heading_path: list[str] = field(default_factory=list)
+    line_start: int | None = None
+    line_end: int | None = None
+    bounding_box: dict[str, Any] | list[float] | None = None
+    extraction_completeness: str = "COMPLETE"
+    ocr_required: bool = False
+    processing_warnings: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rank": self.rank,
+            "score": self.score,
+            "chunk_id": self.chunk_id,
+            "source_id": self.source_id,
+            "knowledge_base_id": self.knowledge_base_id,
+            "source_filename": self.source_filename,
+            "media_type": self.media_type,
+            "file_extension": self.file_extension,
+            "text": self.text,
+            "token_count": self.token_count,
+            "sequence_index": self.sequence_index,
+            "content_generation": self.content_generation,
+            "active_index_generation": self.active_index_generation,
+            "model_version": self.model_version,
+            "model_revision": self.model_revision,
+            "chunk_content_hash": self.chunk_content_hash,
+            "contributing_content_unit_ids": list(self.contributing_content_unit_ids),
+            "page_number": self.page_number,
+            "paragraph_index": self.paragraph_index,
+            "heading_path": list(self.heading_path),
+            "line_start": self.line_start,
+            "line_end": self.line_end,
+            "bounding_box": self.bounding_box,
+            "normalized_start_offset": self.normalized_start_offset,
+            "normalized_end_offset": self.normalized_end_offset,
+            "extraction_completeness": self.extraction_completeness,
+            "ocr_required": self.ocr_required,
+            "processing_warnings": list(self.processing_warnings),
+            "qdrant_point_id": self.qdrant_point_id,
+        }

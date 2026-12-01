@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -240,8 +242,19 @@ class ResourceGuard:
         self._storage = storage_manager
         self._probe: ResourceProbe = probe or SystemResourceProbe(settings, storage_manager)
         self._lock = threading.RLock()
+        self._slot_cond = threading.Condition(self._lock)
+        self._thread_local = threading.local()
         self._active_heavy_workers: set[str] = set()
         self._recent_events: list[dict[str, Any]] = []
+
+    def bind_thread_owner(self, owner_id: str | None) -> str | None:
+        """Bind or clear an active heavy slot owner on the current thread."""
+        prev = getattr(self._thread_local, "owner_id", None)
+        self._thread_local.owner_id = owner_id
+        return prev
+
+    def get_thread_owner(self) -> str | None:
+        return getattr(self._thread_local, "owner_id", None)
 
     @property
     def active_heavy_worker_count(self) -> int:
@@ -249,7 +262,7 @@ class ResourceGuard:
             return len(self._active_heavy_workers)
 
     def acquire_heavy_worker_slot(self, worker_id: str) -> None:
-        with self._lock:
+        with self._slot_cond:
             if (
                 worker_id not in self._active_heavy_workers
                 and len(self._active_heavy_workers) >= self._settings.max_heavy_workers
@@ -264,8 +277,67 @@ class ResourceGuard:
             self._active_heavy_workers.add(worker_id)
 
     def release_heavy_worker_slot(self, worker_id: str) -> None:
-        with self._lock:
+        with self._slot_cond:
             self._active_heavy_workers.discard(worker_id)
+            self._slot_cond.notify_all()
+
+    @contextmanager
+    def inference_admission(
+        self,
+        *,
+        is_heavy: bool = True,
+        is_optional_download: bool = False,
+        wait_timeout_seconds: float | None = None,
+    ) -> Iterator[str]:
+        """Unified re-entrant admission gate coordinating search, warmup, and indexing."""
+        existing_owner = self.get_thread_owner()
+        with self._slot_cond:
+            if not is_heavy:
+                token = existing_owner or f"inf-light-{id(threading.current_thread())}"
+                reentrant = True
+            elif existing_owner and existing_owner in self._active_heavy_workers:
+                token = existing_owner
+                reentrant = True
+            else:
+                timeout = (
+                    wait_timeout_seconds
+                    if wait_timeout_seconds is not None
+                    else self._settings.inference_admission_timeout_seconds
+                )
+                deadline = time.monotonic() + max(0.0, timeout)
+                while len(self._active_heavy_workers) >= self._settings.max_heavy_workers:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ConcurrencyLimitError(
+                            "Inference slot busy; another heavy operation is active.",
+                            details={
+                                "active_heavy_workers": len(self._active_heavy_workers),
+                                "max_heavy_workers": self._settings.max_heavy_workers,
+                            },
+                        )
+                    self._slot_cond.wait(timeout=min(0.25, remaining))
+                token = f"inf-{threading.get_ident()}-{time.monotonic_ns()}"
+                self._active_heavy_workers.add(token)
+                reentrant = False
+
+        prev_owner = existing_owner if reentrant else self.bind_thread_owner(token)
+        try:
+            evaluation = self.evaluate(
+                is_heavy=is_heavy,
+                is_optional_download=is_optional_download,
+                check_concurrency=False,
+                force_refresh=True,
+            )
+            if not evaluation.allowed:
+                raise ResourceLimitError(
+                    evaluation.primary_explanation,
+                    details={"reason_code": evaluation.primary_reason_code},
+                )
+            yield token
+        finally:
+            if not reentrant:
+                self.bind_thread_owner(prev_owner)
+                self.release_heavy_worker_slot(token)
 
     def _record_event(self, level: str, reason_code: str, explanation: str) -> None:
         event = {

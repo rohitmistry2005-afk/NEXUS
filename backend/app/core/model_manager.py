@@ -30,6 +30,7 @@ class ModelStatus(StrEnum):
     NOT_INSTALLED = "NOT_INSTALLED"
     AVAILABLE = "AVAILABLE"
     LOADING = "LOADING"
+    WARMING_UP = "WARMING_UP"
     LOADED = "LOADED"
     UNLOADING = "UNLOADING"
     UNLOADED = "UNLOADED"
@@ -60,6 +61,7 @@ class ModelSpec:
     loader: Callable[[ModelSpec], Any] | None = None
     unloader: Callable[[Any], None] | None = None
     availability_checker: Callable[[ModelSpec], tuple[bool, str]] | None = None
+    warmup_fn: Callable[[Any], None] | None = None
 
 
 @dataclass
@@ -73,8 +75,21 @@ class ManagedModel:
     load_count: int = 0
     active_inference_count: int = 0
     verification_status: str | None = None
+    warmed_up: bool = False
+    last_warmup_ms: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        is_ready = self.status == ModelStatus.LOADED and self.instance is not None
+        if self.status == ModelStatus.WARMING_UP:
+            readiness_state = "WARMING_UP"
+        elif is_ready:
+            readiness_state = "READY"
+        elif self.status in (ModelStatus.ERROR, ModelStatus.FAILED):
+            readiness_state = "FAILED"
+        elif self.status in (ModelStatus.NOT_INSTALLED, ModelStatus.UNAVAILABLE):
+            readiness_state = "UNAVAILABLE"
+        else:
+            readiness_state = "AVAILABLE"
         return {
             "model_id": self.spec.model_id,
             "name": self.spec.name,
@@ -91,6 +106,10 @@ class ManagedModel:
             "max_sequence_length": self.spec.max_sequence_length,
             "artifact_path": self.spec.artifact_path,
             "status": self.status.value,
+            "readiness_state": readiness_state,
+            "model_ready": is_ready,
+            "warmed_up": self.warmed_up,
+            "last_warmup_ms": self.last_warmup_ms,
             "verification_status": self.verification_status,
             "active_inference_count": self.active_inference_count,
             "loaded_at_utc": self.loaded_at_utc,
@@ -199,7 +218,7 @@ class ModelManager:
             ]
 
     def load_model(self, model_id: str, *, now_monotonic: float | None = None) -> Any:
-        """Lazy-load a registered model after enforcing download, slot, and resource checks."""
+        """Lazy-load a registered model via unified inference admission checks."""
         with self._lock:
             record = self._models.get(model_id)
             if record is None:
@@ -257,21 +276,21 @@ class ModelManager:
                         "max_active_models": self._settings.max_active_models,
                     },
                 )
+            spec_copy = record.spec
+            needs_optional_dl = spec_copy.requires_download and not available_locally
 
-            evaluation = self._resource_guard.evaluate(
-                is_heavy=record.spec.is_heavy,
-                is_optional_download=(record.spec.requires_download and not available_locally),
-                check_concurrency=False,
-                force_refresh=True,
-            )
-            if not evaluation.allowed:
-                record.status = ModelStatus.ERROR
-                record.last_error = evaluation.primary_explanation
-                raise ResourceLimitError(
-                    evaluation.primary_explanation,
-                    details={"reason_code": evaluation.primary_reason_code},
-                )
-
+        # Acquire unified inference admission OUTSIDE self._lock to preserve global lock order
+        with (
+            self._resource_guard.inference_admission(
+                is_heavy=spec_copy.is_heavy,
+                is_optional_download=needs_optional_dl,
+            ),
+            self._lock,
+        ):
+            record = self._models[model_id]
+            if record.status == ModelStatus.LOADED and record.instance is not None:
+                record.last_used_monotonic = now_monotonic or time.monotonic()
+                return record.instance
             record.status = ModelStatus.LOADING
             record.last_error = None
             try:
@@ -279,6 +298,7 @@ class ModelManager:
             except Exception as exc:
                 record.status = ModelStatus.ERROR
                 record.instance = None
+                record.warmed_up = False
                 record.last_error = str(exc)
                 logger.error(
                     "Model loading failed",
@@ -295,20 +315,79 @@ class ModelManager:
 
     @contextmanager
     def acquire_model(self, model_id: str) -> Iterator[Any]:
-        """Acquire a loaded model with active inference protection against concurrent unload."""
+        """Acquire a loaded model under unified inference admission & active-use refcounts."""
         with self._lock:
+            record = self._models.get(model_id)
+            if record is None:
+                raise EntityNotFoundError(
+                    f"Model '{model_id}' is not registered.",
+                    details={"model_id": model_id},
+                )
+            is_heavy = record.spec.is_heavy
+
+        with self._resource_guard.inference_admission(is_heavy=is_heavy):
             instance = self.load_model(model_id)
-            record = self._models[model_id]
-            record.active_inference_count += 1
-            record.last_used_monotonic = time.monotonic()
-        try:
-            yield instance
-        finally:
             with self._lock:
-                record = self._models.get(model_id)
-                if record is not None:
-                    record.active_inference_count = max(0, record.active_inference_count - 1)
-                    record.last_used_monotonic = time.monotonic()
+                record = self._models[model_id]
+                record.active_inference_count += 1
+                record.last_used_monotonic = time.monotonic()
+            try:
+                yield instance
+            finally:
+                with self._lock:
+                    record = self._models.get(model_id)
+                    if record is not None:
+                        record.active_inference_count = max(0, record.active_inference_count - 1)
+                        record.last_used_monotonic = time.monotonic()
+
+    def warmup_model(self, model_id: str) -> dict[str, Any]:
+        """Perform controlled single-slot warm-up without starting competing workers."""
+        t0 = time.perf_counter()
+        with self._lock:
+            record = self._models.get(model_id)
+            if record is None:
+                raise EntityNotFoundError(
+                    f"Model '{model_id}' is not registered.",
+                    details={"model_id": model_id},
+                )
+            was_already_ready = (
+                record.status == ModelStatus.LOADED
+                and record.instance is not None
+                and record.warmed_up
+            )
+            warmup_fn = record.spec.warmup_fn
+            if not was_already_ready and record.status in (
+                ModelStatus.AVAILABLE,
+                ModelStatus.UNLOADED,
+                ModelStatus.REGISTERED,
+            ):
+                record.status = ModelStatus.WARMING_UP
+
+        if was_already_ready:
+            return self.get_model_info(model_id)
+
+        try:
+            with self.acquire_model(model_id) as instance:
+                with self._lock:
+                    rec = self._models[model_id]
+                    if warmup_fn is not None and not rec.warmed_up:
+                        rec.status = ModelStatus.WARMING_UP
+                if warmup_fn is not None:
+                    warmup_fn(instance)
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                with self._lock:
+                    rec = self._models[model_id]
+                    rec.status = ModelStatus.LOADED
+                    rec.warmed_up = True
+                    rec.last_warmup_ms = elapsed_ms
+                    return rec.to_dict()
+        except Exception as exc:
+            with self._lock:
+                rec = self._models.get(model_id)
+                if rec is not None and rec.status == ModelStatus.WARMING_UP:
+                    rec.status = ModelStatus.FAILED
+                    rec.last_error = str(exc)
+            raise
 
     def touch_model(self, model_id: str, *, now_monotonic: float | None = None) -> None:
         with self._lock:
@@ -351,6 +430,7 @@ class ModelManager:
                         extra={"extra_fields": {"model_id": model_id, "error": str(exc)}},
                     )
             record.status = ModelStatus.UNLOADED
+            record.warmed_up = False
             record.last_used_monotonic = None
             return True
 

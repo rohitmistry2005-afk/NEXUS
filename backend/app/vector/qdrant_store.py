@@ -173,6 +173,7 @@ class QdrantLocalVectorStore:
         query_vector: list[float],
         *,
         limit: int = 20,
+        offset: int = 0,
         knowledge_base_id: str | None = None,
         source_ids: list[str] | None = None,
         file_types: list[str] | None = None,
@@ -231,6 +232,7 @@ class QdrantLocalVectorStore:
                 query=query_vector,
                 query_filter=query_filter,
                 limit=limit,
+                offset=offset if offset > 0 else None,
                 with_payload=True,
                 score_threshold=min_score,
             )

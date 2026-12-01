@@ -37,6 +37,14 @@ def get_models(
     return ModelsResponse(**system_service.get_models())
 
 
+@router.post("/models/{model_id}/warmup")
+def warmup_model(
+    model_id: str,
+    system_service: SystemService = Depends(get_system_service),
+) -> dict[str, object]:
+    return system_service.warmup_model(model_id)
+
+
 @router.get("/workers", response_model=WorkersResponse)
 def get_workers(
     system_service: SystemService = Depends(get_system_service),

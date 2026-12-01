@@ -97,7 +97,7 @@ class VectorReconciliationService:
                     completed_count += 1
         return completed_count
 
-    def reconcile(self, *, dry_run: bool = False) -> dict[str, Any]:
+    def reconcile(self, *, dry_run: bool = True) -> dict[str, Any]:
         """Audit (and optionally repair) consistency between SQLite and Qdrant."""
         collection_name = self._vector_store.collection_name
         processed_outbox = 0
@@ -245,6 +245,14 @@ class VectorReconciliationService:
             "deleted_qdrant_orphans": deleted_qdrant_count,
             "deleted_sqlite_orphans": deleted_sqlite_count,
             "repaired_index_states": repaired_states,
+            "repair_plan": {
+                "planned_qdrant_deletions": len(orphan_qdrant_ids),
+                "planned_sqlite_deletions": len(
+                    set(orphan_sqlite_ref_ids) | set(missing_in_qdrant_point_ids)
+                ),
+                "planned_state_repairs": len(affected_stale_source_ids),
+                "planned_outbox_cleanups": pending_outbox_count,
+            },
             "checked_at_utc": datetime.now(UTC).isoformat(),
         }
 

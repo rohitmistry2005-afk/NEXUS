@@ -69,6 +69,20 @@ def build_minilm_model_spec(settings: Settings) -> ModelSpec:
             instance.clear()
         gc.collect()
 
+    def _warmup_minilm(instance: Any) -> None:
+        import torch
+
+        tokenizer = instance["tokenizer"]
+        model = instance["model"]
+        encoded = tokenizer(
+            ["NEXUS embedding warmup pass"],
+            padding=True,
+            truncation=False,
+            return_tensors="pt",
+        )
+        with torch.inference_mode():
+            _ = model(**encoded)
+
     return ModelSpec(
         model_id=settings.embedding_model_name,
         name="all-MiniLM-L6-v2",
@@ -94,6 +108,7 @@ def build_minilm_model_spec(settings: Settings) -> ModelSpec:
         loader=_load_minilm,
         unloader=_unload_minilm,
         availability_checker=_check_availability,
+        warmup_fn=_warmup_minilm,
     )
 
 

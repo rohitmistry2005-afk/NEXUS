@@ -1,4 +1,4 @@
-"""Pydantic schemas for Phase 4 embedding, vector inspection, and semantic search APIs."""
+"""Pydantic schemas for Phase 4/4.1 embedding, vector inspection, and semantic search APIs."""
 
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ class SemanticSearchRequest(BaseModel):
     source_ids: list[UUID] | None = None
     file_types: list[str] | None = None
     min_score: float | None = Field(default=None, ge=-1.0, le=1.0)
+    require_kb_scope: bool = False
 
 
 class SemanticSearchHitResponse(BaseModel):
@@ -64,21 +65,34 @@ class SemanticSearchHitResponse(BaseModel):
     text: str
     token_count: int
     sequence_index: int
+    content_generation: int
+    active_index_generation: int = 0
+    model_version: str
+    model_revision: str = ""
+    chunk_content_hash: str = ""
+    contributing_content_unit_ids: list[str] = Field(default_factory=list)
     page_number: int | None = None
+    paragraph_index: int | None = None
     heading_path: list[str] = Field(default_factory=list)
+    line_start: int | None = None
+    line_end: int | None = None
+    bounding_box: dict[str, Any] | list[float] | None = None
     normalized_start_offset: int
     normalized_end_offset: int
-    content_generation: int
-    model_version: str
+    extraction_completeness: str = "COMPLETE"
+    ocr_required: bool = False
+    processing_warnings: list[str] = Field(default_factory=list)
     qdrant_point_id: str
 
 
 class SemanticSearchResponse(BaseModel):
     query: str
+    knowledge_base_id: UUID | None = None
     top_k: int
     total_results: int
     total_candidates: int
     filtered_stale_or_orphaned: int
+    partial_results: bool = False
     model_version: str
     collection_name: str
     elapsed_ms: float
@@ -103,7 +117,7 @@ class VectorHealthResponse(BaseModel):
 
 
 class VectorReconcileRequest(BaseModel):
-    dry_run: bool = False
+    dry_run: bool = True
 
 
 class VectorReconcileResponse(BaseModel):
@@ -120,4 +134,5 @@ class VectorReconcileResponse(BaseModel):
     deleted_qdrant_orphans: int
     deleted_sqlite_orphans: int
     repaired_index_states: int
+    repair_plan: dict[str, Any] = Field(default_factory=dict)
     checked_at_utc: str

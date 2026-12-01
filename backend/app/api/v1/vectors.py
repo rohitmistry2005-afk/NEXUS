@@ -35,5 +35,5 @@ def reconcile_vectors(
     payload: VectorReconcileRequest | None = None,
     index_service: IndexService = Depends(get_index_service),
 ) -> VectorReconcileResponse:
-    dry_run = payload.dry_run if payload is not None else False
+    dry_run = payload.dry_run if payload is not None else True
     return VectorReconcileResponse(**index_service.reconcile_vectors(dry_run=dry_run))
