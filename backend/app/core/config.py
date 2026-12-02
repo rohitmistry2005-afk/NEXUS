@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -157,9 +158,58 @@ class Settings(BaseSettings):
     rag_min_evidence_score: float = Field(default=0.25, ge=0.0, le=1.0)
     diagnostic_prompt_logging: bool = False
 
+    # Phase 6 OCR, visual processing & CLIP settings (external image transmission disabled)
+    vision_enabled: bool = True
+    vision_device: Literal["cpu"] = "cpu"
+    vision_torch_num_threads: int = Field(default=4, ge=1, le=16)
+    max_image_upload_mb: int = Field(default=10, ge=1, le=25)
+    max_decoded_pixels: int = Field(default=20_000_000, ge=100_000, le=50_000_000)
+    visual_derivative_max_side: int = Field(default=768, ge=128, le=2048)
+    visual_thumbnail_max_side: int = Field(default=256, ge=64, le=1024)
+    ocr_enabled: bool = True
+    ocr_engine: Literal["tesseract"] = "tesseract"
+    ocr_language: str = "eng"
+    tesseract_dir: Path = Path("storage/tools/tesseract")
+    tesseract_executable_path: Path | None = None
+    ocr_render_dpi: int = Field(default=175, ge=72, le=300)
+    ocr_max_pages_per_job: int = Field(default=20, ge=1, le=200)
+    ocr_concurrent_pages: int = Field(default=1, ge=1, le=2)
+    ocr_page_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    ocr_job_timeout_seconds: int = Field(default=300, ge=30, le=900)
+    clip_model_id: str = "openai/clip-vit-base-patch32"
+    clip_model_name: str = "clip-vit-base-patch32"
+    clip_model_revision: str = "c237dc49a33fc61debc9276459120b7eac67e7ef"
+    clip_model_version: str = "clip-vit-base-patch32@c237dc49a33f"
+    clip_embedding_dimension: int = 512
+    clip_max_sequence_length: int = 77
+    clip_batch_size: int = Field(default=2, ge=1, le=8)
+    clip_min_batch_size: int = 1
+    clip_min_similarity_score: float = Field(default=0.12, ge=-1.0, le=1.0)
+    visual_search_default_top_k: int = Field(default=5, ge=1, le=20)
+    visual_search_max_top_k: int = Field(default=20, ge=1, le=50)
+    qdrant_visual_collection_name: str = "nexus_visual_v1"
+    qdrant_max_visual_vectors_policy: int = Field(default=10000, ge=100, le=500000)
+    pdf_visual_min_width: int = Field(default=96, ge=16, le=512)
+    pdf_visual_min_height: int = Field(default=96, ge=16, le=512)
+    pdf_max_visual_assets_per_source: int = Field(default=24, ge=1, le=200)
+    multimodal_max_text_evidence: int = Field(default=5, ge=1, le=15)
+    multimodal_max_visual_evidence: int = Field(default=3, ge=0, le=4)
+    multimodal_hard_max_visual_evidence: int = Field(default=4, ge=1, le=4)
+    multimodal_max_external_image_payload_mb: float = Field(default=2.0, gt=0.1, le=10.0)
+    multimodal_external_max_payload_bytes: int = Field(
+        default=2 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024
+    )
+    multimodal_external_max_image_bytes: int = Field(
+        default=2 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024
+    )
+    allow_external_visual_generation: bool = False
+
     def get_gemini_api_key(self) -> str | None:
         if self.gemini_api_key is None:
             return None
+        if isinstance(self.gemini_api_key, str):
+            val = self.gemini_api_key.strip()
+            return val or None
         val = self.gemini_api_key.get_secret_value().strip()
         return val or None
     docx_max_entries: int = Field(default=2000, ge=10, le=20000)
@@ -256,6 +306,25 @@ class Settings(BaseSettings):
         return self.resolve_path(self.torch_home)
 
     @property
+    def resolved_tesseract_dir(self) -> Path:
+        return self.resolve_path(self.tesseract_dir)
+
+    @property
+    def resolved_tesseract_executable(self) -> Path:
+        if self.tesseract_executable_path is not None:
+            return self.resolve_path(self.tesseract_executable_path)
+        managed = self.resolved_tesseract_dir / "tesseract.exe"
+        if managed.is_file():
+            return managed
+        program_files = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+        if program_files.is_file():
+            return program_files
+        which_path = shutil.which("tesseract")
+        if which_path:
+            return Path(which_path).resolve()
+        return managed
+
+    @property
     def sqlalchemy_database_url(self) -> str:
         """Return the SQLite SQLAlchemy URL using forward slashes."""
         db_path = self.resolved_database_path.as_posix()
@@ -268,14 +337,22 @@ class Settings(BaseSettings):
             self.resolved_database_path.parent,
             self.resolved_uploads_dir,
             self.resolved_processed_dir,
+            self.resolved_processed_dir / "visual",
+            self.resolved_processed_dir / "visual" / "derivatives",
+            self.resolved_processed_dir / "visual" / "thumbnails",
             self.resolved_model_cache_dir,
+            self.resolved_model_cache_dir / "vision",
             self.resolved_tokenizer_dir,
             self.resolved_vectors_dir,
             self.resolved_backup_dir,
             self.resolved_tmp_dir,
             self.resolved_tmp_dir / "uploads",
             self.resolved_tmp_dir / "ingestion",
+            self.resolved_tmp_dir / "ocr",
+            self.resolved_tmp_dir / "vision",
+            self.resolved_tmp_dir / "model_downloads",
             self.resolved_log_dir,
+            self.resolved_tesseract_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 

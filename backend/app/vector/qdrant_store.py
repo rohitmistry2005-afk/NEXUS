@@ -46,10 +46,29 @@ class QdrantLocalVectorStore:
         self._lock = threading.RLock()
         self._client: Any = None
         self._collection_verified: bool = False
+        self._verified_collections: set[str] = set()
 
     @property
     def collection_name(self) -> str:
         return self._settings.qdrant_collection_name
+
+    @property
+    def visual_collection_name(self) -> str:
+        return self._settings.qdrant_visual_collection_name
+
+    def _resolve_collection(self, collection_name: str | None = None) -> tuple[str, int, int]:
+        target = collection_name or self._settings.qdrant_collection_name
+        if target == self._settings.qdrant_visual_collection_name:
+            return (
+                target,
+                self._settings.clip_embedding_dimension,
+                self._settings.qdrant_max_visual_vectors_policy,
+            )
+        return (
+            target,
+            self._settings.embedding_dimension,
+            self._settings.qdrant_max_vectors_policy,
+        )
 
     @property
     def vectors_dir(self) -> Path:
@@ -76,26 +95,26 @@ class QdrantLocalVectorStore:
                 self._client = QdrantClient(path=str(path))
             return self._client
 
-    def ensure_collection(self) -> None:
+    def ensure_collection(self, collection_name: str | None = None) -> None:
         """Create collection if absent and validate existing vector dimension & distance metric."""
         with self._lock:
+            target, expected_dim, _policy_limit = self._resolve_collection(collection_name)
             client = self._get_client()
-            if self._collection_verified:
+            if target in self._verified_collections:
                 return
 
             from qdrant_client import models
 
-            expected_dim = self._settings.embedding_dimension
-            if not client.collection_exists(self.collection_name):
+            if not client.collection_exists(target):
                 client.create_collection(
-                    collection_name=self.collection_name,
+                    collection_name=target,
                     vectors_config=models.VectorParams(
                         size=expected_dim,
                         distance=models.Distance.COSINE,
                     ),
                 )
             else:
-                info = client.get_collection(self.collection_name)
+                info = client.get_collection(target)
                 vectors_cfg = info.config.params.vectors
                 actual_size = getattr(vectors_cfg, "size", None)
                 actual_dist = getattr(vectors_cfg, "distance", None)
@@ -103,49 +122,60 @@ class QdrantLocalVectorStore:
                     raise VectorStoreError(
                         "Existing Qdrant collection schema mismatches configured model.",
                         details={
-                            "collection_name": self.collection_name,
+                            "collection_name": target,
                             "expected_size": expected_dim,
                             "actual_size": actual_size,
                             "actual_distance": str(actual_dist),
                         },
                     )
-            self._collection_verified = True
+            self._verified_collections.add(target)
+            if target == self.collection_name:
+                self._collection_verified = True
 
-    def count_points(self) -> int:
+    def count_points(self, collection_name: str | None = None) -> int:
         with self._lock:
-            self.ensure_collection()
+            target, _dim, _limit = self._resolve_collection(collection_name)
+            self.ensure_collection(target)
             client = self._get_client()
-            res = client.count(collection_name=self.collection_name, exact=True)
+            res = client.count(collection_name=target, exact=True)
             return int(getattr(res, "count", 0))
 
-    def upsert_points(self, points: list[dict[str, Any]], *, batch_size: int = 128) -> int:
+    def upsert_points(
+        self,
+        points: list[dict[str, Any]],
+        *,
+        batch_size: int = 128,
+        collection_name: str | None = None,
+    ) -> int:
         """Upsert validated vectors and payloads into persistent local Qdrant."""
         if not points:
             return 0
         with self._lock:
-            self.ensure_collection()
+            target, _dim, max_policy = self._resolve_collection(collection_name)
+            self.ensure_collection(target)
             client = self._get_client()
 
             from qdrant_client import models
 
             # Enforce vector count policy ceiling safely before adding new points
-            current_count = self.count_points()
+            current_count = self.count_points(target)
             incoming_ids = [str(p["id"]) for p in points]
             existing_hits = client.retrieve(
-                collection_name=self.collection_name,
+                collection_name=target,
                 ids=incoming_ids,
                 with_payload=False,
                 with_vectors=False,
             )
             net_new = len(incoming_ids) - len(existing_hits)
             projected = current_count + max(0, net_new)
-            if projected > self._settings.qdrant_max_vectors_policy:
+            if projected > max_policy:
                 raise ResourceLimitError(
                     "Vector store policy limit exceeded.",
                     details={
+                        "collection_name": target,
                         "current_vectors": current_count,
                         "net_new": net_new,
-                        "max_vectors_policy": self._settings.qdrant_max_vectors_policy,
+                        "max_vectors_policy": max_policy,
                     },
                 )
 
@@ -161,7 +191,7 @@ class QdrantLocalVectorStore:
                     for item in batch
                 ]
                 client.upsert(
-                    collection_name=self.collection_name,
+                    collection_name=target,
                     points=structs,
                     wait=True,
                 )
@@ -177,11 +207,14 @@ class QdrantLocalVectorStore:
         knowledge_base_id: str | None = None,
         source_ids: list[str] | None = None,
         file_types: list[str] | None = None,
+        asset_types: list[str] | None = None,
         min_score: float | None = None,
+        collection_name: str | None = None,
     ) -> list[VectorSearchHit]:
         """Search cosine similarity hits with optional Qdrant metadata pre-filtering."""
         with self._lock:
-            self.ensure_collection()
+            target, _dim, _limit = self._resolve_collection(collection_name)
+            self.ensure_collection(target)
             client = self._get_client()
 
             from qdrant_client import models
@@ -225,10 +258,26 @@ class QdrantLocalVectorStore:
                             match=models.MatchAny(any=norm_exts),
                         )
                     )
+            if asset_types:
+                clean_at = [a.strip() for a in asset_types if a.strip()]
+                if len(clean_at) == 1:
+                    must_conditions.append(
+                        models.FieldCondition(
+                            key="asset_type",
+                            match=models.MatchValue(value=clean_at[0]),
+                        )
+                    )
+                elif clean_at:
+                    must_conditions.append(
+                        models.FieldCondition(
+                            key="asset_type",
+                            match=models.MatchAny(any=clean_at),
+                        )
+                    )
 
             query_filter = models.Filter(must=must_conditions) if must_conditions else None
             response = client.query_points(
-                collection_name=self.collection_name,
+                collection_name=target,
                 query=query_vector,
                 query_filter=query_filter,
                 limit=limit,
@@ -247,11 +296,18 @@ class QdrantLocalVectorStore:
                 )
             return hits
 
-    def delete_points(self, point_ids: list[str], *, batch_size: int = 256) -> int:
+    def delete_points(
+        self,
+        point_ids: list[str],
+        *,
+        batch_size: int = 256,
+        collection_name: str | None = None,
+    ) -> int:
         if not point_ids:
             return 0
         with self._lock:
-            self.ensure_collection()
+            target, _dim, _limit = self._resolve_collection(collection_name)
+            self.ensure_collection(target)
             client = self._get_client()
 
             from qdrant_client import models
@@ -259,21 +315,22 @@ class QdrantLocalVectorStore:
             for start in range(0, len(point_ids), batch_size):
                 batch = [str(pid) for pid in point_ids[start : start + batch_size]]
                 client.delete(
-                    collection_name=self.collection_name,
+                    collection_name=target,
                     points_selector=models.PointIdsList(points=batch),
                     wait=True,
                 )
             return len(point_ids)
 
-    def delete_by_source(self, source_id: str) -> None:
+    def delete_by_source(self, source_id: str, *, collection_name: str | None = None) -> None:
         with self._lock:
-            self.ensure_collection()
+            target, _dim, _limit = self._resolve_collection(collection_name)
+            self.ensure_collection(target)
             client = self._get_client()
 
             from qdrant_client import models
 
             client.delete(
-                collection_name=self.collection_name,
+                collection_name=target,
                 points_selector=models.FilterSelector(
                     filter=models.Filter(
                         must=[
@@ -287,15 +344,18 @@ class QdrantLocalVectorStore:
                 wait=True,
             )
 
-    def delete_by_knowledge_base(self, knowledge_base_id: str) -> None:
+    def delete_by_knowledge_base(
+        self, knowledge_base_id: str, *, collection_name: str | None = None
+    ) -> None:
         with self._lock:
-            self.ensure_collection()
+            target, _dim, _limit = self._resolve_collection(collection_name)
+            self.ensure_collection(target)
             client = self._get_client()
 
             from qdrant_client import models
 
             client.delete(
-                collection_name=self.collection_name,
+                collection_name=target,
                 points_selector=models.FilterSelector(
                     filter=models.Filter(
                         must=[
@@ -309,16 +369,19 @@ class QdrantLocalVectorStore:
                 wait=True,
             )
 
-    def scroll_all_points(self, *, page_size: int = 500) -> list[tuple[str, dict[str, Any]]]:
+    def scroll_all_points(
+        self, *, page_size: int = 500, collection_name: str | None = None
+    ) -> list[tuple[str, dict[str, Any]]]:
         """Return (point_id, payload) pairs for reconciliation/consistency audits."""
         with self._lock:
-            self.ensure_collection()
+            target, _dim, _limit = self._resolve_collection(collection_name)
+            self.ensure_collection(target)
             client = self._get_client()
             collected: list[tuple[str, dict[str, Any]]] = []
             offset: Any = None
             while True:
                 records, next_offset = client.scroll(
-                    collection_name=self.collection_name,
+                    collection_name=target,
                     limit=page_size,
                     offset=offset,
                     with_payload=True,
@@ -331,12 +394,13 @@ class QdrantLocalVectorStore:
                 offset = next_offset
             return collected
 
-    def get_stats(self) -> dict[str, Any]:
+    def get_stats(self, collection_name: str | None = None) -> dict[str, Any]:
         with self._lock:
-            self.ensure_collection()
+            target, default_dim, max_policy = self._resolve_collection(collection_name)
+            self.ensure_collection(target)
             client = self._get_client()
-            info = client.get_collection(self.collection_name)
-            count = self.count_points()
+            info = client.get_collection(target)
+            count = self.count_points(target)
             vectors_path = self._settings.resolved_vectors_dir
             disk_bytes = 0
             if vectors_path.exists():
@@ -345,17 +409,15 @@ class QdrantLocalVectorStore:
                         disk_bytes += fp.stat().st_size
             vectors_cfg = info.config.params.vectors
             return {
-                "collection_name": self.collection_name,
+                "collection_name": target,
                 "storage_path": str(vectors_path),
                 "points_count": count,
                 "status": str(info.status.value if hasattr(info.status, "value") else info.status),
-                "vector_dimension": getattr(
-                    vectors_cfg, "size", self._settings.embedding_dimension
-                ),
+                "vector_dimension": getattr(vectors_cfg, "size", default_dim),
                 "distance_metric": str(
                     getattr(getattr(vectors_cfg, "distance", None), "value", "Cosine")
                 ),
-                "max_vectors_policy": self._settings.qdrant_max_vectors_policy,
+                "max_vectors_policy": max_policy,
                 "disk_size_bytes": disk_bytes,
                 "disk_size_mb": round(disk_bytes / (1024 * 1024), 4),
             }
@@ -373,3 +435,4 @@ class QdrantLocalVectorStore:
                 finally:
                     self._client = None
                     self._collection_verified = False
+                    self._verified_collections.clear()

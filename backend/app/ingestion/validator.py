@@ -20,6 +20,7 @@ from backend.app.core.exceptions import (
     UnsupportedDocumentTypeError,
     UnsupportedEncodingError,
 )
+from backend.app.vision.image_validator import SUPPORTED_IMAGE_EXTENSIONS, ImageValidator
 
 SUPPORTED_EXTENSIONS: dict[str, tuple[str, str]] = {
     ".pdf": ("pdf", "application/pdf"),
@@ -30,6 +31,7 @@ SUPPORTED_EXTENSIONS: dict[str, tuple[str, str]] = {
     ".txt": ("txt", "text/plain"),
     ".md": ("markdown", "text/markdown"),
     ".markdown": ("markdown", "text/markdown"),
+    **{ext: ("image", mime) for ext, mime in SUPPORTED_IMAGE_EXTENSIONS.items()},
 }
 
 _UNSAFE_ARCHIVE_SUFFIXES = {
@@ -72,6 +74,7 @@ class DocumentValidator:
             "docx": self._settings.max_docx_size_mb,
             "txt": self._settings.max_text_size_mb,
             "markdown": self._settings.max_text_size_mb,
+            "image": self._settings.max_image_upload_mb,
         }
         return int(mb_map[document_type] * 1024 * 1024)
 
@@ -83,6 +86,11 @@ class DocumentValidator:
                 details={"supported_extensions": sorted(SUPPORTED_EXTENSIONS.keys())},
             )
         doc_type, canonical_mime = SUPPORTED_EXTENSIONS[ext]
+        if doc_type == "image" and not self._settings.vision_enabled:
+            raise UnsupportedDocumentTypeError(
+                "Image upload is disabled because NEXUS_VISION_ENABLED=false.",
+                details={"extension": ext},
+            )
         return ext, doc_type, canonical_mime
 
     def validate_file(
@@ -110,7 +118,21 @@ class DocumentValidator:
             return self._validate_pdf(file_path, ext, canonical_mime, size_bytes)
         if doc_type == "docx":
             return self._validate_docx(file_path, ext, canonical_mime, size_bytes)
+        if doc_type == "image":
+            return self._validate_image(file_path, ext, canonical_mime, size_bytes)
         return self._validate_text(file_path, doc_type, ext, canonical_mime, size_bytes)
+
+    def _validate_image(
+        self, file_path: Path, ext: str, canonical_mime: str, size_bytes: int
+    ) -> ValidationReport:
+        info = ImageValidator(self._settings).validate_file(file_path, expected_extension=ext)
+        return ValidationReport(
+            document_type="image",
+            canonical_media_type=info.media_type or canonical_mime,
+            file_extension=ext,
+            file_size_bytes=size_bytes,
+            page_count=1,
+        )
 
     def _validate_pdf(
         self, file_path: Path, ext: str, canonical_mime: str, size_bytes: int

@@ -11,9 +11,11 @@ from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
 from backend.app.services.knowledge_service import KnowledgeService
+from backend.app.services.ocr_service import OcrService
 from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
 from backend.app.services.system_service import SystemService
+from backend.app.services.visual_service import VisualService
 
 
 def get_system_service(request: Request) -> SystemService:
@@ -54,3 +56,11 @@ def get_conversation_service(request: Request) -> ConversationService:
 
 def get_generation_manager(request: Request) -> GenerationManager:
     return request.app.state.container.generation_manager
+
+
+def get_ocr_service(request: Request) -> OcrService:
+    return request.app.state.container.ocr_service
+
+
+def get_visual_service(request: Request) -> VisualService:
+    return request.app.state.container.visual_service

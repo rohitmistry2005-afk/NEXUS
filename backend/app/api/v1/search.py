@@ -1,11 +1,20 @@
-"""Semantic vector search endpoints."""
+"""Semantic, visual, and multimodal vector search endpoints."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 
 from backend.app.api.dependencies import get_search_service
 from backend.app.schemas.vector import SemanticSearchRequest, SemanticSearchResponse
+from backend.app.schemas.vision import (
+    MultimodalSearchRequest,
+    MultimodalSearchResponse,
+    VisualSearchResponse,
+    VisualTextSearchRequest,
+)
 from backend.app.services.search_service import SearchService
 
 router = APIRouter(prefix="/search", tags=["Search"])
@@ -26,3 +35,62 @@ def semantic_search(
         require_kb_scope=payload.require_kb_scope,
     )
     return SemanticSearchResponse(**res)
+
+
+@router.post("/visual/text", response_model=VisualSearchResponse)
+def visual_text_search(
+    payload: VisualTextSearchRequest,
+    search_service: SearchService = Depends(get_search_service),
+) -> VisualSearchResponse:
+    res = search_service.visual_text_search(
+        query=payload.query,
+        top_k=payload.top_k,
+        knowledge_base_id=str(payload.knowledge_base_id) if payload.knowledge_base_id else None,
+        source_ids=[str(sid) for sid in payload.source_ids] if payload.source_ids else None,
+        asset_types=payload.asset_types,
+        min_score=payload.min_score,
+        require_kb_scope=payload.require_kb_scope,
+    )
+    return VisualSearchResponse(**res)
+
+
+@router.post("/visual/image", response_model=VisualSearchResponse)
+def visual_image_search(
+    file: UploadFile = File(...),
+    knowledge_base_id: UUID | None = Form(default=None),
+    top_k: int = Form(default=5, ge=1, le=20),
+    min_score: float | None = Form(default=None),
+    require_kb_scope: bool = Form(default=False),
+    search_service: SearchService = Depends(get_search_service),
+) -> VisualSearchResponse:
+    raw_bytes = file.file.read()
+    ext = Path(file.filename or "").suffix.lower() or None
+    res = search_service.visual_image_search(
+        image_bytes=raw_bytes,
+        expected_extension=ext,
+        top_k=top_k,
+        knowledge_base_id=str(knowledge_base_id) if knowledge_base_id else None,
+        min_score=min_score,
+        require_kb_scope=require_kb_scope,
+    )
+    return VisualSearchResponse(**res)
+
+
+@router.post("/multimodal", response_model=MultimodalSearchResponse)
+def multimodal_search(
+    payload: MultimodalSearchRequest,
+    search_service: SearchService = Depends(get_search_service),
+) -> MultimodalSearchResponse:
+    res = search_service.multimodal_search(
+        query=payload.query,
+        knowledge_base_id=str(payload.knowledge_base_id) if payload.knowledge_base_id else None,
+        source_ids=[str(sid) for sid in payload.source_ids] if payload.source_ids else None,
+        text_top_k=payload.text_top_k,
+        visual_top_k=payload.visual_top_k,
+        include_text=payload.include_text,
+        include_visual=payload.include_visual,
+        require_kb_scope=payload.require_kb_scope,
+        file_types=payload.file_types,
+        asset_types=payload.asset_types,
+    )
+    return MultimodalSearchResponse(**res)

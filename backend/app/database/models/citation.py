@@ -63,6 +63,16 @@ class Citation(Base):
     availability_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="AVAILABLE", index=True
     )
+    modality: Mapped[str] = mapped_column(String(16), nullable=False, default="text")
+    visual_asset_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("visual_assets.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    extraction_method: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    coordinate_space: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model_revision: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now
     )

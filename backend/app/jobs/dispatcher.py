@@ -27,10 +27,13 @@ from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.session import DatabaseManager
 from backend.app.jobs.handlers.diagnostic import DiagnosticJobHandler
 from backend.app.jobs.handlers.document_ingestion import DocumentIngestionJobHandler
+from backend.app.jobs.handlers.document_ocr import DocumentOcrJobHandler
 from backend.app.jobs.handlers.text_embedding import TextEmbeddingJobHandler
+from backend.app.jobs.handlers.visual_embedding import VisualEmbeddingJobHandler
 from backend.app.jobs.queue import JobStatus, PersistentJobQueue
 from backend.app.ml.text_encoder import TextEncoder
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
+from backend.app.vision.clip_encoder import ClipEncoder
 
 logger = get_logger("job_dispatcher")
 
@@ -90,6 +93,7 @@ def create_default_registry(
     settings: Settings | None = None,
     worker_manager: WorkerManager | None = None,
     text_encoder: TextEncoder | None = None,
+    clip_encoder: ClipEncoder | None = None,
     vector_store: QdrantLocalVectorStore | None = None,
 ) -> JobHandlerRegistry:
     registry = JobHandlerRegistry()
@@ -103,12 +107,28 @@ def create_default_registry(
                 vector_store=vector_store,
             )
         )
+        registry.register(
+            DocumentOcrJobHandler(
+                db=db,
+                settings=settings,
+                vector_store=vector_store,
+            )
+        )
         if text_encoder is not None and vector_store is not None:
             registry.register(
                 TextEmbeddingJobHandler(
                     db=db,
                     settings=settings,
                     text_encoder=text_encoder,
+                    vector_store=vector_store,
+                )
+            )
+        if clip_encoder is not None and vector_store is not None:
+            registry.register(
+                VisualEmbeddingJobHandler(
+                    db=db,
+                    settings=settings,
+                    clip_encoder=clip_encoder,
                     vector_store=vector_store,
                 )
             )

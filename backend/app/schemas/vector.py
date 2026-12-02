@@ -101,18 +101,27 @@ class SemanticSearchResponse(BaseModel):
 
 class VectorStatsResponse(BaseModel):
     qdrant: dict[str, Any]
+    visual_qdrant: dict[str, Any] | None = None
     sqlite_vector_references: dict[str, int]
+    sqlite_visual_vector_references: dict[str, int] = Field(default_factory=dict)
     registered_model_version: str
+    registered_visual_model_version: str | None = None
     embedding_model_record: dict[str, Any] | None = None
+    visual_model_record: dict[str, Any] | None = None
     model_runtime: dict[str, Any]
+    visual_model_runtime: dict[str, Any] | None = None
 
 
 class VectorHealthResponse(BaseModel):
     healthy: bool
     model_verified: bool
     model_status: str
+    visual_model_verified: bool = False
+    visual_model_status: str = "NOT_CHECKED"
     collection_name: str
     qdrant_points_count: int
+    visual_collection_name: str | None = None
+    visual_qdrant_points_count: int = 0
     consistency: dict[str, Any]
 
 
@@ -134,5 +143,6 @@ class VectorReconcileResponse(BaseModel):
     deleted_qdrant_orphans: int
     deleted_sqlite_orphans: int
     repaired_index_states: int
+    visual_consistency: dict[str, Any] | None = None
     repair_plan: dict[str, Any] = Field(default_factory=dict)
     checked_at_utc: str

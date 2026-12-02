@@ -5,6 +5,7 @@ from __future__ import annotations
 from backend.app.core.exceptions import UnsupportedDocumentTypeError
 from backend.app.ingestion.processors.base import BaseDocumentProcessor
 from backend.app.ingestion.processors.docx_processor import DocxDocumentProcessor
+from backend.app.ingestion.processors.image_processor import ImageDocumentProcessor
 from backend.app.ingestion.processors.markdown_processor import MarkdownDocumentProcessor
 from backend.app.ingestion.processors.pdf_processor import PdfDocumentProcessor
 from backend.app.ingestion.processors.text_processor import TextDocumentProcessor
@@ -48,4 +49,5 @@ def create_default_processor_registry() -> ProcessorRegistry:
     registry.register(DocxDocumentProcessor())
     registry.register(TextDocumentProcessor())
     registry.register(MarkdownDocumentProcessor())
+    registry.register(ImageDocumentProcessor())
     return registry

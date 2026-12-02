@@ -230,6 +230,7 @@ class ResultHydrator:
                     ocr_required=bool(src.ocr_required),
                     processing_warnings=list(src.processing_warnings_json or []),
                     qdrant_point_id=ref.qdrant_point_id,
+                    metadata=dict(chunk.metadata_json or {}),
                 )
                 candidates.append(item.to_dict())
 

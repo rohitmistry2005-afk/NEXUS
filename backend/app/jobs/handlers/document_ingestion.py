@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import pymupdf
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
@@ -25,11 +28,13 @@ from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
+from backend.app.database.repositories.ocr_repository import OCRResultRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.repositories.vector_repository import (
     SourceIndexStateRepository,
     VectorReferenceRepository,
 )
+from backend.app.database.repositories.visual_repository import VisualAssetRepository
 from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.chunking import TokenAwareChunker
 from backend.app.ingestion.contracts import (
@@ -49,11 +54,18 @@ from backend.app.ingestion.processor_registry import (
     create_default_processor_registry,
 )
 from backend.app.ingestion.processors.base import ProcessorContext
+from backend.app.ingestion.text_normalizer import normalize_text
 from backend.app.ingestion.tokenizer_manager import TokenizerManager
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 from backend.app.vector.reconciliation import VectorReconciliationService
+from backend.app.vision.contracts import ExtractedPdfImage, OcrOutput
+from backend.app.vision.image_preprocessor import ImagePreprocessor
+from backend.app.vision.image_validator import SUPPORTED_IMAGE_EXTENSIONS
+from backend.app.vision.ocr_engine import TesseractOcrEngine
+from backend.app.vision.pdf_visual_extractor import PdfVisualExtractor
+from backend.app.vision.visual_asset_manager import VisualAssetManager
 
-PROCESSING_VERSION = "phase3.1-v1.1"
+PROCESSING_VERSION = "phase6-v1.0"
 
 
 def _compute_file_sha256(path: Path, buf_size: int = 262144) -> str:
@@ -144,6 +156,8 @@ class DocumentIngestionJobHandler:
         self._vector_store = vector_store
         self._vec_repo = VectorReferenceRepository()
         self._state_repo = SourceIndexStateRepository()
+        self._visual_repo = VisualAssetRepository()
+        self._ocr_repo = OCRResultRepository()
 
     def timeout_seconds(self, settings: Settings) -> int:
         return min(
@@ -217,6 +231,7 @@ class DocumentIngestionJobHandler:
                     source.updated_at = datetime.now(UTC)
 
                 rel_under_uploads = source.relative_storage_path.removeprefix("uploads/")
+                source_rel_path_for_asset = source.relative_storage_path
                 expected_hash = source.content_hash
                 expected_size = source.file_size_bytes
                 file_ext = source.file_extension
@@ -262,6 +277,9 @@ class DocumentIngestionJobHandler:
                             "max_content_units_per_source": (
                                 self._settings.max_content_units_per_source
                             ),
+                            "vision_enabled": self._settings.vision_enabled,
+                            "max_image_upload_mb": self._settings.max_image_upload_mb,
+                            "max_decoded_pixels": self._settings.max_decoded_pixels,
                         },
                     },
                     timeout_seconds=self.timeout_seconds(self._settings),
@@ -295,6 +313,34 @@ class DocumentIngestionJobHandler:
                     source_id=source_id,
                     file_path=file_path,
                     ctx=proc_ctx,
+                )
+
+            # Stage 2.5: Visual asset extraction & bounded OCR enrichment (Phase 6)
+            prepared_standalone_img: dict[str, Any] | None = None
+            prepared_pdf_images: list[ExtractedPdfImage] = []
+            pending_ocr_records: list[dict[str, Any]] = []
+            if self._settings.vision_enabled:
+                (
+                    prepared_standalone_img,
+                    prepared_pdf_images,
+                    pending_ocr_records,
+                ) = self._enrich_visual_and_ocr(
+                    source_id=source_id,
+                    kb_id=kb_id,
+                    target_generation=target_generation,
+                    file_path=file_path,
+                    file_ext=file_ext,
+                    source_media_type=extraction.document_metadata.get("media_type")
+                    or (
+                        f"image/{file_ext.lstrip('.')}"
+                        if file_ext in SUPPORTED_IMAGE_EXTENSIONS
+                        else "application/pdf"
+                    ),
+                    source_rel_path=source_rel_path_for_asset
+                    if "source_rel_path_for_asset" in locals()
+                    else None,
+                    extraction=extraction,
+                    cancel_check=ctx.heartbeat,
                 )
 
             # Incremental storage reservation expansion based on actual extracted bytes
@@ -352,6 +398,9 @@ class DocumentIngestionJobHandler:
             ]
 
             stale_point_ids: list[str] = []
+            stale_visual_point_ids: list[str] = []
+            created_visual_assets = []
+            visual_mgr = VisualAssetManager(self._settings)
             with self._db.session_scope() as session:
                 existing_refs = self._vec_repo.list_for_source(session, source_id)
                 stale_point_ids = [r.qdrant_point_id for r in existing_refs if r.qdrant_point_id]
@@ -370,9 +419,93 @@ class DocumentIngestionJobHandler:
                         },
                     )
 
+                stale_vis = visual_mgr.invalidate_previous_generation(
+                    session, source_id=source_id, new_generation=target_generation
+                )
+                stale_visual_point_ids = list(stale_vis.get("stale_visual_point_ids") or [])
+                if stale_visual_point_ids:
+                    self._lifecycle.record_event(
+                        session,
+                        source_id=source_id,
+                        knowledge_base_id=kb_id,
+                        content_generation=target_generation,
+                        event_type=LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED,
+                        payload={
+                            "collection_name": self._settings.qdrant_visual_collection_name,
+                            "point_ids": stale_visual_point_ids,
+                            "reason": "source_reprocessed",
+                            "new_generation": target_generation,
+                        },
+                    )
+
+                if prepared_standalone_img is not None:
+                    created_visual_assets.append(
+                        visual_mgr.create_standalone_asset(
+                            session,
+                            knowledge_base_id=kb_id,
+                            source_id=source_id,
+                            content_generation=target_generation,
+                            image_bytes=prepared_standalone_img["image_bytes"],
+                            media_type=prepared_standalone_img["media_type"],
+                            original_rel_path=prepared_standalone_img["original_rel_path"],
+                        )
+                    )
+                elif prepared_pdf_images:
+                    created_visual_assets.extend(
+                        visual_mgr.create_pdf_visual_assets(
+                            session,
+                            knowledge_base_id=kb_id,
+                            source_id=source_id,
+                            content_generation=target_generation,
+                            extracted_images=prepared_pdf_images,
+                        )
+                    )
+
                 seq_to_unit_id = self._content_repo.replace_for_source(
                     session, source_id=source_id, units=unit_models
                 )
+
+                for rec in pending_ocr_records:
+                    ocr_out: OcrOutput = rec["ocr_output"]
+                    unit_seq = rec.get("unit_sequence_index")
+                    self._ocr_repo.create(
+                        session,
+                        visual_asset_id=rec.get("visual_asset_id"),
+                        source_id=source_id,
+                        knowledge_base_id=kb_id,
+                        content_unit_id=(
+                            seq_to_unit_id.get(unit_seq) if unit_seq is not None else None
+                        ),
+                        content_generation=target_generation,
+                        page_number=rec.get("page_number"),
+                        ocr_engine=ocr_out.ocr_engine,
+                        ocr_version=ocr_out.ocr_version,
+                        ocr_language=ocr_out.ocr_language,
+                        extracted_text=ocr_out.extracted_text,
+                        mean_confidence=ocr_out.mean_confidence,
+                        confidence_metadata_json=ocr_out.confidence_metadata,
+                        word_boxes_json=ocr_out.word_boxes,
+                        processing_configuration_json=ocr_out.processing_configuration,
+                        processing_duration_ms=ocr_out.processing_duration_ms,
+                        status=ocr_out.status,
+                    )
+                if pending_ocr_records:
+                    self._lifecycle.record_event(
+                        session,
+                        source_id=source_id,
+                        knowledge_base_id=kb_id,
+                        content_generation=target_generation,
+                        event_type=LifecycleEventType.OCR_COMPLETED,
+                        payload={
+                            "ocr_result_count": len(pending_ocr_records),
+                            "pages": [
+                                r.get("page_number")
+                                for r in pending_ocr_records
+                                if r.get("page_number") is not None
+                            ],
+                        },
+                        status="COMPLETED",
+                    )
 
                 chunk_models: list[Chunk] = []
                 link_models: list[ChunkContentUnit] = []
@@ -494,7 +627,7 @@ class DocumentIngestionJobHandler:
                             active_generation=target_generation,
                         )
 
-            if stale_point_ids and self._vector_store is not None:
+            if (stale_point_ids or stale_visual_point_ids) and self._vector_store is not None:
                 # Deferred cleanup remains recorded in LifecycleEvent outbox for reconciliation
                 with contextlib.suppress(Exception):
                     VectorReconciliationService(
@@ -513,6 +646,8 @@ class DocumentIngestionJobHandler:
                 "page_count": extraction.page_count,
                 "content_unit_count": len(unit_models),
                 "chunk_count": len(chunk_models),
+                "visual_asset_count": len(created_visual_assets),
+                "ocr_result_count": len(pending_ocr_records),
                 "warnings": extraction.warnings,
                 "processing_version": PROCESSING_VERSION,
             }
@@ -539,6 +674,208 @@ class DocumentIngestionJobHandler:
             storage_manager.release_storage(expanded_reservation_id)
             storage_manager.unregister_active_job(job.id)
             storage_manager.invalidate_cache()
+
+    def _enrich_visual_and_ocr(
+        self,
+        *,
+        source_id: str,
+        kb_id: str,
+        target_generation: int,
+        file_path: Path,
+        file_ext: str,
+        source_media_type: str,
+        source_rel_path: str | None,
+        extraction: ExtractionResult,
+        cancel_check: Any,
+    ) -> tuple[dict[str, Any] | None, list[ExtractedPdfImage], list[dict[str, Any]]]:
+        """Extract standalone or PDF-embedded visual assets and run bounded local OCR."""
+        del kb_id
+        pending_ocr: list[dict[str, Any]] = []
+        ocr_engine = TesseractOcrEngine(self._settings)
+
+        if file_ext in SUPPORTED_IMAGE_EXTENSIONS:
+            raw_bytes = file_path.read_bytes()
+            asset_id = str(
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"nexus:visual:{source_id}:gen:{target_generation}:standalone",
+                )
+            )
+            prepared_standalone = {
+                "asset_id": asset_id,
+                "image_bytes": raw_bytes,
+                "media_type": source_media_type,
+                "original_rel_path": source_rel_path,
+            }
+            if self._settings.ocr_enabled:
+                avail = ocr_engine.get_availability()
+                if avail.get("available"):
+                    rgb_img, _had_orient, orig_size = ImagePreprocessor.load_safe_rgb(
+                        raw_bytes, max_pixels=self._settings.max_decoded_pixels
+                    )
+                    try:
+                        ocr_out = ocr_engine.extract(
+                            rgb_img,
+                            strategy="auto",
+                            lang=self._settings.ocr_language,
+                            target_space="IMAGE_PIXELS",
+                        )
+                    finally:
+                        rgb_img.close()
+                    for w in ocr_out.warnings:
+                        if w not in extraction.warnings:
+                            extraction.warnings.append(w)
+                    norm_ocr = normalize_text(ocr_out.extracted_text, preserve_formatting=False)
+                    unit_seq: int | None = None
+                    if norm_ocr:
+                        unit_seq = 0
+                        extraction.units.append(
+                            ExtractedContentUnit(
+                                unit_type="ocr_text",
+                                sequence_index=0,
+                                raw_text=ocr_out.extracted_text,
+                                normalized_text=norm_ocr,
+                                page_number=1,
+                                bounding_box=[
+                                    0.0,
+                                    0.0,
+                                    float(orig_size[0]),
+                                    float(orig_size[1]),
+                                ],
+                                metadata={
+                                    "extraction_method": "ocr",
+                                    "ocr_engine": ocr_out.ocr_engine,
+                                    "ocr_version": ocr_out.ocr_version,
+                                    "ocr_language": ocr_out.ocr_language,
+                                    "mean_confidence": ocr_out.mean_confidence,
+                                    "visual_asset_id": asset_id,
+                                    "coordinate_space": "IMAGE_PIXELS",
+                                    "asset_type": "STANDALONE_IMAGE",
+                                },
+                                extraction_status="COMPLETE",
+                                processor_version=PROCESSING_VERSION,
+                            )
+                        )
+                    pending_ocr.append(
+                        {
+                            "visual_asset_id": asset_id,
+                            "page_number": 1,
+                            "ocr_output": ocr_out,
+                            "unit_sequence_index": unit_seq,
+                        }
+                    )
+                else:
+                    extraction.ocr_required = True
+                    extraction.warnings.append(
+                        f"OCR unavailable ({avail.get('reason', 'not configured')}); "
+                        "visual asset preserved without OCR text."
+                    )
+            return prepared_standalone, [], pending_ocr
+
+        if file_ext == ".pdf":
+            pdf_extractor = PdfVisualExtractor(self._settings)
+            pdf_images = pdf_extractor.extract_embedded_images(file_path)
+
+            if extraction.ocr_pages and self._settings.ocr_enabled:
+                avail = ocr_engine.get_availability()
+                if avail.get("available"):
+                    max_pages = max(1, self._settings.ocr_max_pages_per_job)
+                    orig_ocr_pages = list(extraction.ocr_pages)
+                    target_pages = orig_ocr_pages[:max_pages]
+                    remaining_pages = orig_ocr_pages[max_pages:]
+
+                    ocr_units_by_page: dict[int, ExtractedContentUnit] = {}
+                    with pymupdf.open(str(file_path)) as doc:
+                        for page_no in target_pages:
+                            cancel_check()
+                            if page_no < 1 or page_no > len(doc):
+                                continue
+                            page_img, page_size_pt = pdf_extractor.render_page_rgb(
+                                doc[page_no - 1]
+                            )
+                            try:
+                                ocr_out = ocr_engine.extract(
+                                    page_img,
+                                    strategy="document_scan",
+                                    lang=self._settings.ocr_language,
+                                    target_space="PDF_POINTS",
+                                    pdf_page_size=page_size_pt,
+                                )
+                            finally:
+                                page_img.close()
+
+                            for w in ocr_out.warnings:
+                                tagged = f"Page {page_no}: {w}"
+                                if tagged not in extraction.warnings:
+                                    extraction.warnings.append(tagged)
+
+                            norm_ocr = normalize_text(
+                                ocr_out.extracted_text, preserve_formatting=False
+                            )
+                            ocr_rec: dict[str, Any] = {
+                                "visual_asset_id": None,
+                                "page_number": page_no,
+                                "ocr_output": ocr_out,
+                                "unit_ref": None,
+                            }
+                            if norm_ocr:
+                                unit = ExtractedContentUnit(
+                                    unit_type="ocr_page",
+                                    sequence_index=len(extraction.units) + len(ocr_units_by_page),
+                                    raw_text=ocr_out.extracted_text,
+                                    normalized_text=norm_ocr,
+                                    page_number=page_no,
+                                    bounding_box=[0.0, 0.0, page_size_pt[0], page_size_pt[1]],
+                                    metadata={
+                                        "extraction_method": "ocr",
+                                        "ocr_engine": ocr_out.ocr_engine,
+                                        "ocr_version": ocr_out.ocr_version,
+                                        "ocr_language": ocr_out.ocr_language,
+                                        "mean_confidence": ocr_out.mean_confidence,
+                                        "coordinate_space": "PDF_POINTS",
+                                    },
+                                    extraction_status="COMPLETE",
+                                    processor_version=PROCESSING_VERSION,
+                                )
+                                ocr_units_by_page[page_no] = unit
+                                ocr_rec["unit_ref"] = unit
+                            pending_ocr.append(ocr_rec)
+
+                    if ocr_units_by_page:
+                        combined = [*extraction.units, *ocr_units_by_page.values()]
+                        combined.sort(key=lambda u: (u.page_number or 0, u.sequence_index))
+                        for new_seq, u in enumerate(combined):
+                            u.sequence_index = new_seq
+                        extraction.units = combined
+                        for rec in pending_ocr:
+                            uref = rec.pop("unit_ref", None)
+                            rec["unit_sequence_index"] = (
+                                uref.sequence_index if uref is not None else None
+                            )
+                    else:
+                        for rec in pending_ocr:
+                            rec.pop("unit_ref", None)
+                            rec["unit_sequence_index"] = None
+
+                    extraction.ocr_pages = remaining_pages
+                    extraction.ocr_required = bool(remaining_pages)
+                    if remaining_pages:
+                        extraction.extraction_completeness = "PARTIAL"
+                        extraction.warnings.append(
+                            f"Bounded OCR processed {len(target_pages)} page(s); "
+                            f"{len(remaining_pages)} scanned page(s) remain for explicit OCR."
+                        )
+                    else:
+                        extraction.extraction_completeness = "COMPLETE"
+                else:
+                    extraction.warnings.append(
+                        f"OCR unavailable ({avail.get('reason', 'not configured')}); "
+                        "scanned PDF pages remain marked OCR_REQUIRED."
+                    )
+
+            return None, pdf_images, pending_ocr
+
+        return None, [], pending_ocr
 
     def _safe_reconcile_source_terminal(
         self,

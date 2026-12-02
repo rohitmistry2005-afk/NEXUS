@@ -73,6 +73,11 @@ class GenerationRun(Base):
     provider_attempts_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     provider_retries_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     transmitted_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    external_visual_authorized: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    visual_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    external_image_payload_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     token_estimation_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
     fallback_reason: Mapped[str | None] = mapped_column(String(256), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -111,6 +116,12 @@ class GenerationEvidence(Base):
     chunk_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("chunks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    modality: Mapped[str] = mapped_column(String(16), nullable=False, default="text")
+    visual_asset_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("visual_assets.id", ondelete="SET NULL"),
         nullable=True,
     )
     content_generation: Mapped[int] = mapped_column(Integer, nullable=False)

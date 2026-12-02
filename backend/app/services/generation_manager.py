@@ -26,6 +26,7 @@ from backend.app.database.models.chunk import Chunk
 from backend.app.database.models.embedding_model import SourceIndexState, VectorReference
 from backend.app.database.models.knowledge_base import KnowledgeBase
 from backend.app.database.models.source import Source
+from backend.app.database.models.visual_asset import VisualAsset, VisualVectorReference
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.conversation_repository import ConversationRepository
 from backend.app.database.repositories.generation_repository import GenerationRepository
@@ -83,6 +84,8 @@ class GenerationManager:
         source_ids: list[str] | None = None,
         provider: str | None = None,
         allow_external_generation: bool = False,
+        include_visual_evidence: bool = True,
+        allow_external_visual_generation: bool = False,
         top_k: int | None = None,
         correlation_id: str | None = None,
         external_cancel_event: threading.Event | None = None,
@@ -217,6 +220,8 @@ class GenerationManager:
                 source_ids=source_ids,
                 provider_id=requested_provider,
                 allow_external_generation=allow_external_generation,
+                include_visual_evidence=include_visual_evidence,
+                allow_external_visual_generation=allow_external_visual_generation,
                 top_k=top_k,
                 correlation_id=correlation_id,
                 cancel_event=cancel_ev,
@@ -286,6 +291,11 @@ class GenerationManager:
                 )
 
             # Authoritative pre-publication revalidation against SQLite active state
+            combined_ev_map = (
+                outcome.built_context.combined_evidence_map
+                if outcome.built_context is not None
+                else {}
+            )
             if (
                 outcome.built_context is not None
                 and outcome.cited_evidence_ids
@@ -295,7 +305,7 @@ class GenerationManager:
                     session=session,
                     knowledge_base_id=knowledge_base_id,
                     cited_evidence_ids=outcome.cited_evidence_ids,
-                    evidence_map=outcome.built_context.evidence_map,
+                    evidence_map=combined_ev_map,
                 )
                 if invalid_reason is not None:
                     if run_row is not None:
@@ -333,6 +343,9 @@ class GenerationManager:
                 run_row.provider_attempts_count = outcome.provider_attempts_count
                 run_row.provider_retries_count = outcome.provider_retries_count
                 run_row.transmitted_evidence_count = outcome.transmitted_evidence_count
+                run_row.external_visual_authorized = outcome.external_visual_authorized
+                run_row.visual_evidence_count = outcome.visual_evidence_count
+                run_row.external_image_payload_bytes = outcome.external_image_payload_bytes
                 run_row.token_estimation_method = outcome.token_estimation_method
                 run_row.fallback_reason = outcome.fallback_reason
                 run_row.completed_at = now
@@ -376,7 +389,7 @@ class GenerationManager:
                     conversation_id=active_conv_id,
                     knowledge_base_id=knowledge_base_id,
                     cited_evidence_ids=outcome.cited_evidence_ids,
-                    evidence_map=outcome.built_context.evidence_map,
+                    evidence_map=combined_ev_map,
                 )
                 created_cits = self._cit_repo.create_batch(session, cit_dicts)
                 for cit in created_cits:
@@ -385,8 +398,10 @@ class GenerationManager:
                             "citation_id": cit.id,
                             "message_id": cit.message_id,
                             "evidence_id": cit.evidence_identifier,
+                            "modality": cit.modality,
                             "source_id": cit.source_id,
                             "chunk_id": cit.chunk_id,
+                            "visual_asset_id": cit.visual_asset_id,
                             "filename": cit.source_filename,
                             "content_generation": cit.content_generation,
                             "index_generation": cit.index_generation,
@@ -396,6 +411,9 @@ class GenerationManager:
                             "excerpt": cit.supporting_excerpt,
                             "similarity_score": cit.similarity_score,
                             "availability_status": cit.availability_status,
+                            "extraction_method": cit.extraction_method,
+                            "coordinate_space": cit.coordinate_space,
+                            "model_revision": cit.model_revision,
                             "created_at": cit.created_at,
                         }
                     )
@@ -435,6 +453,9 @@ class GenerationManager:
             "citations": persisted_citations,
             "grounding_status": outcome.grounding_status,
             "external_data_transmitted": outcome.external_data_transmitted,
+            "external_visual_authorized": outcome.external_visual_authorized,
+            "visual_evidence_count": outcome.visual_evidence_count,
+            "external_image_payload_bytes": outcome.external_image_payload_bytes,
             "external_transmission_status": outcome.transmission_status,
             "external_attempts_count": outcome.provider_attempts_count,
             "external_retries_count": outcome.provider_retries_count,
@@ -479,8 +500,10 @@ class GenerationManager:
                     "citation_id": c.id,
                     "message_id": c.message_id,
                     "evidence_id": c.evidence_identifier,
+                    "modality": c.modality,
                     "source_id": c.source_id,
                     "chunk_id": c.chunk_id,
+                    "visual_asset_id": c.visual_asset_id,
                     "filename": c.source_filename,
                     "content_generation": c.content_generation,
                     "index_generation": c.index_generation,
@@ -492,12 +515,18 @@ class GenerationManager:
                     ),
                     "similarity_score": c.similarity_score,
                     "availability_status": c.availability_status,
+                    "extraction_method": c.extraction_method,
+                    "coordinate_space": c.coordinate_space,
+                    "model_revision": c.model_revision,
                     "created_at": c.created_at,
                 }
                 for c in cits
             ],
             "grounding_status": run.validation_status or "STRUCTURALLY_VALID",
             "external_data_transmitted": run.external_transmission_authorized,
+            "external_visual_authorized": bool(run.external_visual_authorized),
+            "visual_evidence_count": int(run.visual_evidence_count),
+            "external_image_payload_bytes": int(run.external_image_payload_bytes),
             "external_transmission_status": run.transmission_status,
             "external_attempts_count": run.provider_attempts_count,
             "external_retries_count": run.provider_retries_count,
@@ -545,6 +574,37 @@ class GenerationManager:
                     f"Source '{ev.get('source_filename')}' was reprocessed during generation "
                     f"(generation {ev['content_generation']} -> {src.content_generation})."
                 )
+            is_visual = eid.startswith("V") or ev.get("modality") == "visual" or (
+                "visual_asset_id" in ev and "chunk_id" not in ev
+            )
+            if is_visual:
+                asset = session.get(VisualAsset, str(ev["visual_asset_id"]))
+                if (
+                    asset is None
+                    or asset.processing_status in ("STALE", "DELETING")
+                    or int(asset.content_generation) != int(src.content_generation)
+                ):
+                    return (
+                        f"Cited visual asset '{ev.get('source_filename')}' changed or deleted "
+                        "during generation."
+                    )
+                vref = (
+                    session.query(VisualVectorReference)
+                    .filter_by(
+                        visual_asset_id=asset.id,
+                        visual_index_generation=int(
+                            ev.get("visual_index_generation", ev["content_generation"])
+                        ),
+                        index_status="PUBLISHED",
+                    )
+                    .first()
+                )
+                if vref is None:
+                    return (
+                        f"Published visual ref for '{ev.get('source_filename')}' disappeared."
+                    )
+                continue
+
             chk = session.get(Chunk, str(ev["chunk_id"]))
             if chk is None or chk.content_hash != ev.get("chunk_content_hash"):
                 return (
@@ -684,8 +744,10 @@ class GenerationManager:
                 "conversation_id": cit.conversation_id,
                 "knowledge_base_id": cit.knowledge_base_id,
                 "evidence_id": cit.evidence_identifier,
+                "modality": cit.modality,
                 "source_id": cit.source_id,
                 "chunk_id": cit.chunk_id,
+                "visual_asset_id": cit.visual_asset_id,
                 "filename": cit.source_filename,
                 "content_generation": cit.content_generation,
                 "index_generation": cit.index_generation,
@@ -695,6 +757,9 @@ class GenerationManager:
                 "excerpt": cit.supporting_excerpt,
                 "similarity_score": cit.similarity_score,
                 "availability_status": cit.availability_status,
+                "extraction_method": cit.extraction_method,
+                "coordinate_space": cit.coordinate_space,
+                "model_revision": cit.model_revision,
                 "created_at": cit.created_at,
             }
 

@@ -9,7 +9,7 @@ from backend.app.core.config import Settings
 from backend.app.core.exceptions import CitationValidationError
 from backend.app.providers.contracts import StructuredGenerationPayload
 
-_INLINE_EID_RE = re.compile(r"\[?(E\d+)\]?")
+_INLINE_EID_RE = re.compile(r"\[?([EV]\d+)\]?")
 
 
 class CitationManager:
@@ -39,8 +39,8 @@ class CitationManager:
                     seen.add(eid)
                     cited.append(eid)
 
-        # Also inspect inline [E#] tags in answer text
-        for match in re.finditer(r"\[(E\d+)\]", payload.answer):
+        # Also inspect inline [E#] / [V#] tags in answer text
+        for match in re.finditer(r"\[([EV]\d+)\]", payload.answer):
             eid = match.group(1).upper()
             if eid not in evidence_map:
                 invalid.append(eid)
@@ -67,7 +67,7 @@ class CitationManager:
         """Construct authoritative SQLite Citation dicts purely from hydrated evidence records."""
         max_excerpt = self._settings.rag_max_citation_excerpt_chars
         rows: list[dict[str, Any]] = []
-        seen_chunk_keys: set[tuple[str, str]] = set()
+        seen_keys: set[tuple[str, str, str]] = set()
 
         for eid in cited_evidence_ids:
             ev = evidence_map.get(eid)
@@ -82,15 +82,69 @@ class CitationManager:
                     details={"evidence_id": eid},
                 )
 
-            dedup_key = (str(ev["source_id"]), str(ev["chunk_id"]))
-            if dedup_key in seen_chunk_keys:
+            is_visual = eid.startswith("V") or ev.get("modality") == "visual" or (
+                "visual_asset_id" in ev and "chunk_id" not in ev
+            )
+            if is_visual:
+                asset_id = str(ev["visual_asset_id"])
+                dedup_key = ("visual", str(ev["source_id"]), asset_id)
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+
+                ocr_prev = str(ev.get("ocr_text_preview") or ev.get("nearby_text") or "").strip()
+                excerpt = (
+                    ocr_prev[:max_excerpt]
+                    if ocr_prev
+                    else f"Visual evidence ({ev.get('asset_type', 'IMAGE')})"
+                )
+                location: dict[str, Any] = {
+                    "asset_type": ev.get("asset_type"),
+                    "page_number": ev.get("page_number"),
+                    "bounding_box": ev.get("bounding_box"),
+                    "coordinate_space": ev.get("coordinate_space"),
+                    "width": ev.get("width"),
+                    "height": ev.get("height"),
+                    "derivative_storage_reference": ev.get("derivative_storage_reference"),
+                    "thumbnail_storage_reference": ev.get("thumbnail_storage_reference"),
+                }
+                rows.append(
+                    {
+                        "message_id": message_id,
+                        "conversation_id": conversation_id,
+                        "knowledge_base_id": knowledge_base_id,
+                        "source_id": str(ev["source_id"]),
+                        "chunk_id": None,
+                        "evidence_identifier": eid,
+                        "content_generation": int(ev["content_generation"]),
+                        "index_generation": int(
+                            ev.get("visual_index_generation", ev["content_generation"])
+                        ),
+                        "content_hash": str(ev.get("image_hash") or ""),
+                        "source_filename": str(ev["source_filename"]),
+                        "source_location_json": location,
+                        "content_unit_references_json": [],
+                        "supporting_excerpt": excerpt,
+                        "similarity_score": float(ev["score"]),
+                        "availability_status": "AVAILABLE",
+                        "modality": "visual",
+                        "visual_asset_id": asset_id,
+                        "extraction_method": ev.get("asset_type"),
+                        "coordinate_space": ev.get("coordinate_space"),
+                        "model_revision": ev.get("model_revision"),
+                    }
+                )
                 continue
-            seen_chunk_keys.add(dedup_key)
+
+            dedup_key = ("text", str(ev["source_id"]), str(ev["chunk_id"]))
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
 
             raw_text = str(ev["text"] or "").strip()
             excerpt = raw_text[:max_excerpt] if len(raw_text) > max_excerpt else raw_text
 
-            location: dict[str, Any] = {
+            location = {
                 "file_extension": ev.get("file_extension"),
                 "page_number": ev.get("page_number"),
                 "paragraph_index": ev.get("paragraph_index"),
@@ -100,17 +154,19 @@ class CitationManager:
                 "normalized_start_offset": ev.get("normalized_start_offset"),
                 "normalized_end_offset": ev.get("normalized_end_offset"),
             }
+            chunk_meta = dict(ev.get("metadata_json") or ev.get("metadata") or {})
+            ext_method = chunk_meta.get("extraction_method")
             rows.append(
                 {
                     "message_id": message_id,
                     "conversation_id": conversation_id,
-                    "knowledge_base_id": str(knowledge_base_id),
+                    "knowledge_base_id": knowledge_base_id,
                     "source_id": str(ev["source_id"]),
                     "chunk_id": str(ev["chunk_id"]),
                     "evidence_identifier": eid,
                     "content_generation": int(ev["content_generation"]),
                     "index_generation": int(
-                        ev.get("active_index_generation") or ev["content_generation"]
+                        ev.get("active_index_generation", ev["content_generation"])
                     ),
                     "content_hash": str(ev.get("chunk_content_hash") or ""),
                     "source_filename": str(ev["source_filename"]),
@@ -121,6 +177,11 @@ class CitationManager:
                     "supporting_excerpt": excerpt,
                     "similarity_score": float(ev["score"]),
                     "availability_status": "AVAILABLE",
+                    "modality": "text",
+                    "visual_asset_id": chunk_meta.get("visual_asset_id"),
+                    "extraction_method": ext_method,
+                    "coordinate_space": chunk_meta.get("coordinate_space"),
+                    "model_revision": ev.get("model_revision"),
                 }
             )
         return rows

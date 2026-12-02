@@ -12,6 +12,7 @@ from backend.app.core.exceptions import (
     CitationValidationError,
     ContextBudgetExceededError,
     ExternalGenerationNotAuthorizedError,
+    ExternalVisualNotAuthorizedError,
     GenerationCancelledError,
     GenerationProviderUnavailableError,
     GenerationRateLimitExceededError,
@@ -80,6 +81,9 @@ class RAGPipelineOutcome:
     total_latency_ms: float
     warnings: list[str] = field(default_factory=list)
     abstention_reason: str | None = None
+    external_visual_authorized: bool = False
+    visual_evidence_count: int = 0
+    external_image_payload_bytes: int = 0
 
 
 def _check_cancelled(cancel_event: threading.Event | None, stage: str) -> None:
@@ -154,6 +158,8 @@ class RAGEngine:
         source_ids: list[str] | None = None,
         provider_id: str | None = None,
         allow_external_generation: bool = False,
+        include_visual_evidence: bool = True,
+        allow_external_visual_generation: bool = False,
         top_k: int | None = None,
         correlation_id: str | None = None,
         cancel_event: threading.Event | None = None,
@@ -185,25 +191,69 @@ class RAGEngine:
             evidences_count=0,
             history_turns_count=len(recent_messages or []),
         )
+        if allow_external_visual_generation:
+            self._privacy.evaluate_external_visual_request(
+                requested_provider=requested_provider,
+                request_allows_external=allow_external_generation,
+                request_allows_external_visual=True,
+                visual_evidences_count=0,
+                total_image_payload_bytes=0,
+            )
         initial_tx_status = (
             TransmissionStatus.AUTHORIZED_NOT_ATTEMPTED.value
             if privacy_decision.external_transmission_authorized
             else TransmissionStatus.NOT_AUTHORIZED.value
         )
 
-        # 3. Scoped semantic retrieval (SQLite authoritative hydration)
+        # 3. Scoped text & optional visual retrieval (separate vector spaces)
         ret_start = time.perf_counter()
         fetch_k = max(
             top_k or self._settings.rag_default_evidence_chunks,
             self._settings.rag_initial_candidates,
         )
-        search_res = self._search.retrieve_for_rag(
-            query=prepared.retrieval_query,
-            knowledge_base_id=knowledge_base_id,
-            top_k=min(fetch_k, self._settings.semantic_search_max_top_k),
-            source_ids=source_ids,
-            min_score=self._settings.rag_min_evidence_score,
-        )
+        visual_candidates: list[dict[str, Any]] = []
+        filtered_visual_count = 0
+        if (
+            include_visual_evidence
+            and self._settings.vision_enabled
+            and hasattr(self._search, "multimodal_search")
+            and getattr(self._search, "_visual_retriever", None) is not None
+        ):
+            mm_res = self._search.multimodal_search(
+                query=prepared.retrieval_query,
+                knowledge_base_id=knowledge_base_id,
+                source_ids=source_ids,
+                text_top_k=min(fetch_k, self._settings.semantic_search_max_top_k),
+                visual_top_k=self._settings.multimodal_max_visual_evidence,
+                include_text=True,
+                include_visual=True,
+                require_kb_scope=True,
+            )
+            search_res = {
+                "total_results": mm_res["total_text_results"],
+                "total_candidates": mm_res["total_text_results"],
+                "filtered_stale_or_orphaned": mm_res["filtered_stale_or_orphaned"]["text"],
+                "results": [
+                    r
+                    for r in mm_res["text_results"]
+                    if r.get("score", 0.0) >= self._settings.rag_min_evidence_score
+                ],
+            }
+            visual_candidates = [
+                vr
+                for vr in mm_res["visual_results"]
+                if vr.get("score", 0.0) >= self._settings.clip_min_similarity_score
+            ]
+            filtered_visual_count = int(mm_res["filtered_stale_or_orphaned"]["visual"])
+            warnings.extend(mm_res.get("warnings") or [])
+        else:
+            search_res = self._search.retrieve_for_rag(
+                query=prepared.retrieval_query,
+                knowledge_base_id=knowledge_base_id,
+                top_k=min(fetch_k, self._settings.semantic_search_max_top_k),
+                source_ids=source_ids,
+                min_score=self._settings.rag_min_evidence_score,
+            )
         retrieval_ms = round((time.perf_counter() - ret_start) * 1000.0, 2)
         if progress_cb:
             progress_cb(
@@ -227,10 +277,13 @@ class RAGEngine:
         )
         warnings.extend(sel.warnings)
 
-        if not sel.selected:
+        if not sel.selected and not visual_candidates:
+            filtered_total = (
+                int(search_res["filtered_stale_or_orphaned"]) + filtered_visual_count
+            )
             abst = self._abstention.build_retrieval_abstention(
                 knowledge_base_id=knowledge_base_id,
-                filtered_stale_count=int(search_res["filtered_stale_or_orphaned"]),
+                filtered_stale_count=filtered_total,
             )
             return RAGPipelineOutcome(
                 status="ABSTAINED",
@@ -264,13 +317,15 @@ class RAGEngine:
                 abstention_reason=abst.reason_code.value,
             )
 
-        # 5. Construct strict budgeted context
-        system_instructions = self._prompts.get_system_instructions()
+        # 5. Construct strict budgeted context (text + optional visual assets)
+        has_visual = bool(visual_candidates)
+        system_instructions = self._prompts.get_system_instructions(include_visual=has_visual)
         built = self._context_builder.build(
             question=prepared.original_question,
             selected_candidates=sel.selected,
             recent_messages=recent_messages or [],
             system_instructions=system_instructions,
+            selected_visual_candidates=visual_candidates,
         )
         warnings.extend(built.warnings)
         _check_cancelled(cancel_event, "context_ready")
@@ -280,6 +335,7 @@ class RAGEngine:
                 "CONTEXT_READY",
                 {
                     "evidence_count": len(built.evidences),
+                    "visual_evidence_count": len(built.visual_evidences),
                     "estimated_input_tokens": built.estimated_input_tokens,
                     "token_estimation_method": built.token_estimation_method,
                 },
@@ -291,6 +347,35 @@ class RAGEngine:
             evidences_count=len(built.evidences),
             history_turns_count=len(built.conversation_history),
         )
+
+        # Enforce strict privacy boundary for outbound image derivatives
+        send_visual_external = False
+        active_visual_evidences = list(built.visual_evidences)
+        if requested_provider != "local" and active_visual_evidences:
+            if allow_external_visual_generation:
+                send_visual_external = self._privacy.evaluate_external_visual_request(
+                    requested_provider=requested_provider,
+                    request_allows_external=allow_external_generation,
+                    request_allows_external_visual=True,
+                    visual_evidences_count=len(active_visual_evidences),
+                    total_image_payload_bytes=built.visual_payload_bytes,
+                )
+            elif not built.evidences:
+                raise ExternalVisualNotAuthorizedError(
+                    "External visual generation requires explicit opt-in "
+                    "(NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION=true and "
+                    "allow_external_visual_generation=true).",
+                    details={
+                        "provider": requested_provider,
+                        "visual_evidences": len(active_visual_evidences),
+                    },
+                )
+            else:
+                active_visual_evidences = []
+                warnings.append(
+                    "Retrieved visual assets were excluded from external provider payload because "
+                    "allow_external_visual_generation=false."
+                )
 
         # 6. Execute generation via provider abstraction with truthful transmission audit
         provider = self._providers.get(requested_provider)
@@ -304,6 +389,12 @@ class RAGEngine:
             max_output_tokens=self._settings.generation_max_output_tokens,
             timeout_seconds=self._settings.generation_timeout_seconds,
             correlation_id=correlation_id,
+            visual_evidences=(
+                active_visual_evidences
+                if (not provider.is_external or send_visual_external)
+                else []
+            ),
+            allow_external_visual=send_visual_external,
         )
 
         _check_cancelled(cancel_event, "pre_generation")
@@ -332,6 +423,7 @@ class RAGEngine:
         except (
             GenerationCancelledError,
             ExternalGenerationNotAuthorizedError,
+            ExternalVisualNotAuthorizedError,
             ContextBudgetExceededError,
         ):
             raise
@@ -435,6 +527,11 @@ class RAGEngine:
                 abstention_reason=abst.reason_code.value,
             )
 
+        combined_ev_map = built.combined_evidence_map
+        visual_tx_bytes = (
+            built.visual_payload_bytes if (external_transmitted and send_visual_external) else 0
+        )
+
         if grounding_res.status in (
             GroundingStatus.INVALID_CITATIONS,
             GroundingStatus.VALIDATION_FAILED,
@@ -448,10 +545,10 @@ class RAGEngine:
             local_resp = self._providers.get("local").generate(gen_req, cancel_event=cancel_event)
             local_payload = local_resp.structured_payload
             assert local_payload is not None
-            cited_ids = self._citations.extract_and_validate_ids(local_payload, built.evidence_map)
+            cited_ids = self._citations.extract_and_validate_ids(local_payload, combined_ev_map)
             grounding_res = self._grounding.validate(
                 payload=local_payload,
-                evidence_map=built.evidence_map,
+                evidence_map=combined_ev_map,
                 knowledge_base_id=knowledge_base_id,
             )
             return RAGPipelineOutcome(
@@ -481,6 +578,9 @@ class RAGEngine:
                 generation_latency_ms=gen_resp.latency_ms + local_resp.latency_ms,
                 total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
                 warnings=list(dict.fromkeys(warnings + grounding_res.warnings)),
+                external_visual_authorized=send_visual_external,
+                visual_evidence_count=len(built.visual_evidences),
+                external_image_payload_bytes=visual_tx_bytes,
             )
 
         warnings.extend(grounding_res.warnings)
@@ -512,6 +612,9 @@ class RAGEngine:
             generation_latency_ms=gen_resp.latency_ms,
             total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
             warnings=list(dict.fromkeys(warnings)),
+            external_visual_authorized=send_visual_external,
+            visual_evidence_count=len(built.visual_evidences),
+            external_image_payload_bytes=visual_tx_bytes,
         )
 
     def _validate_or_repair(
@@ -531,6 +634,7 @@ class RAGEngine:
         GenerationResponse,
         dict[str, Any],
     ]:
+        combined_ev_map = built.combined_evidence_map
         payload = gen_resp.structured_payload or StructuredGenerationPayload(
             answer=gen_resp.content,
             claims=[],
@@ -538,7 +642,7 @@ class RAGEngine:
         )
         grounding_res = self._grounding.validate(
             payload=payload,
-            evidence_map=built.evidence_map,
+            evidence_map=combined_ev_map,
             knowledge_base_id=knowledge_base_id,
         )
         repair_meta: dict[str, Any] = {
@@ -565,7 +669,7 @@ class RAGEngine:
                 )
                 repair_grounding = self._grounding.validate(
                     payload=repair_payload,
-                    evidence_map=built.evidence_map,
+                    evidence_map=combined_ev_map,
                     knowledge_base_id=knowledge_base_id,
                 )
                 payload = repair_payload
@@ -592,7 +696,7 @@ class RAGEngine:
             GroundingStatus.PARTIALLY_SUPPORTED,
         ):
             try:
-                cited_ids = self._citations.extract_and_validate_ids(payload, built.evidence_map)
+                cited_ids = self._citations.extract_and_validate_ids(payload, combined_ev_map)
             except CitationValidationError:
                 grounding_res = GroundingResult(
                     status=GroundingStatus.INVALID_CITATIONS,

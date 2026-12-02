@@ -8,7 +8,10 @@ from enum import StrEnum
 from typing import Any
 
 from backend.app.core.config import Settings
-from backend.app.core.exceptions import ExternalGenerationNotAuthorizedError
+from backend.app.core.exceptions import (
+    ExternalGenerationNotAuthorizedError,
+    ExternalVisualNotAuthorizedError,
+)
 
 _SECRET_PATTERN = re.compile(r"(AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._-]+)")
 
@@ -41,6 +44,8 @@ class PrivacyDecision:
         "External provider processing and retention follow the third-party provider's "
         "configured API terms."
     )
+    external_visual_authorized: bool = False
+    external_image_payload_bytes: int = 0
 
 
 class PrivacyGate:
@@ -93,6 +98,49 @@ class PrivacyGate:
             ],
             reason="Explicit configuration and per-request external transmission authorized.",
         )
+
+    def evaluate_external_visual_request(
+        self,
+        *,
+        requested_provider: str,
+        request_allows_external: bool,
+        request_allows_external_visual: bool,
+        visual_evidences_count: int = 0,
+        total_image_payload_bytes: int = 0,
+    ) -> bool:
+        """Enforce separate global + per-request opt-in before transmitting any image externally."""
+        norm_provider = (requested_provider or "local").strip().lower()
+        if norm_provider == "local":
+            return False
+
+        wants_visual = bool(request_allows_external_visual)
+        if wants_visual:
+            if not self._settings.allow_external_generation or not request_allows_external:
+                raise ExternalVisualNotAuthorizedError(
+                    "External visual generation requires external generation opt-in as well.",
+                    details={
+                        "provider": norm_provider,
+                        "allow_external_generation": self._settings.allow_external_generation,
+                        "request_allows_external": request_allows_external,
+                    },
+                )
+            if not self._settings.allow_external_visual_generation:
+                raise ExternalVisualNotAuthorizedError(
+                    "External visual transmission is disabled by "
+                    "NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION=false.",
+                    details={"provider": norm_provider, "config_visual_enabled": False},
+                )
+            if total_image_payload_bytes > self._settings.multimodal_external_max_payload_bytes:
+                raise ExternalVisualNotAuthorizedError(
+                    "External image payload size exceeds configured privacy ceiling.",
+                    details={
+                        "total_image_payload_bytes": total_image_payload_bytes,
+                        "max_payload_bytes": self._settings.multimodal_external_max_payload_bytes,
+                    },
+                )
+            return True
+
+        return False
 
     def minimize_evidence_for_external(
         self, evidences: list[dict[str, Any]]

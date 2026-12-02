@@ -39,9 +39,12 @@ storage/models/*
 storage/backups/*
 storage/tokenizers/*
 storage/vectors/*
+storage/tools/*
 storage/tmp/*
 storage/logs/*
 !storage/**/.gitkeep
+*.exe
+*.traineddata
 
 # Reports generated locally
 reports/*.json

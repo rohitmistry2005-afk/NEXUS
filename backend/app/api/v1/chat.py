@@ -30,6 +30,8 @@ def chat_turn(
         source_ids=[str(sid) for sid in payload.source_ids] if payload.source_ids else None,
         provider=payload.provider,
         allow_external_generation=payload.allow_external_generation,
+        include_visual_evidence=payload.include_visual_evidence,
+        allow_external_visual_generation=payload.allow_external_visual_generation,
         top_k=payload.top_k,
         correlation_id=get_correlation_id(),
     )
@@ -51,6 +53,8 @@ async def stream_chat_turn(
         "source_ids": [str(sid) for sid in payload.source_ids] if payload.source_ids else None,
         "provider": payload.provider,
         "allow_external_generation": payload.allow_external_generation,
+        "include_visual_evidence": payload.include_visual_evidence,
+        "allow_external_visual_generation": payload.allow_external_visual_generation,
         "top_k": payload.top_k,
         "correlation_id": get_correlation_id(),
     }

@@ -39,6 +39,7 @@ class RetrievedEvidence:
     extraction_completeness: str = "COMPLETE"
     ocr_required: bool = False
     processing_warnings: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -71,4 +72,63 @@ class RetrievedEvidence:
             "ocr_required": self.ocr_required,
             "processing_warnings": list(self.processing_warnings),
             "qdrant_point_id": self.qdrant_point_id,
+            "metadata": dict(self.metadata),
+        }
+
+
+@dataclass(frozen=True)
+class RetrievedVisualEvidence:
+    """Authoritatively hydrated visual asset evidence from nexus_visual_v1 + SQLite."""
+
+    rank: int
+    score: float
+    visual_asset_id: str
+    source_id: str
+    knowledge_base_id: str
+    source_filename: str
+    asset_type: str
+    media_type: str
+    width: int
+    height: int
+    image_hash: str
+    derivative_storage_reference: str
+    thumbnail_storage_reference: str | None
+    content_generation: int
+    visual_index_generation: int
+    model_version: str
+    model_revision: str
+    qdrant_point_id: str
+    page_number: int | None = None
+    bounding_box: list[float] | None = None
+    coordinate_space: str = "IMAGE_PIXELS"
+    ocr_text_preview: str | None = None
+    ocr_mean_confidence: float | None = None
+    nearby_text: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rank": self.rank,
+            "score": self.score,
+            "visual_asset_id": self.visual_asset_id,
+            "source_id": self.source_id,
+            "knowledge_base_id": self.knowledge_base_id,
+            "source_filename": self.source_filename,
+            "asset_type": self.asset_type,
+            "media_type": self.media_type,
+            "width": self.width,
+            "height": self.height,
+            "image_hash": self.image_hash,
+            "derivative_storage_reference": self.derivative_storage_reference,
+            "thumbnail_storage_reference": self.thumbnail_storage_reference,
+            "content_generation": self.content_generation,
+            "visual_index_generation": self.visual_index_generation,
+            "model_version": self.model_version,
+            "model_revision": self.model_revision,
+            "qdrant_point_id": self.qdrant_point_id,
+            "page_number": self.page_number,
+            "bounding_box": self.bounding_box,
+            "coordinate_space": self.coordinate_space,
+            "ocr_text_preview": self.ocr_text_preview,
+            "ocr_mean_confidence": self.ocr_mean_confidence,
+            "nearby_text": self.nearby_text,
         }

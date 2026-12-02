@@ -217,7 +217,13 @@ class ModelManager:
                 if rec.status == ModelStatus.LOADED and rec.spec.is_heavy
             ]
 
-    def load_model(self, model_id: str, *, now_monotonic: float | None = None) -> Any:
+    def load_model(
+        self,
+        model_id: str,
+        *,
+        now_monotonic: float | None = None,
+        evict_idle_heavy: bool = False,
+    ) -> Any:
         """Lazy-load a registered model via unified inference admission checks."""
         with self._lock:
             record = self._models.get(model_id)
@@ -269,13 +275,40 @@ class ModelManager:
                 and model_id not in active_heavy
                 and len(active_heavy) >= self._settings.max_active_models
             ):
-                raise ResourceLimitError(
-                    "Maximum active heavy model limit reached; unload existing model first.",
-                    details={
-                        "active_heavy_models": active_heavy,
-                        "max_active_models": self._settings.max_active_models,
-                    },
-                )
+                if evict_idle_heavy:
+                    # Evict idle heavy models (active_inference_count==0) for max_active_models=1
+                    idle_candidates = [
+                        self._models[mid]
+                        for mid in active_heavy
+                        if self._models[mid].active_inference_count == 0
+                    ]
+                    idle_candidates.sort(key=lambda r: r.last_used_monotonic)
+                    for victim in idle_candidates:
+                        if victim.spec.unloader is not None and victim.instance is not None:
+                            victim.spec.unloader(victim.instance)
+                        victim.instance = None
+                        victim.status = ModelStatus.UNLOADED
+                        victim.warmed_up = False
+                        logger.info(
+                            "Switched out idle heavy model for resource budget",
+                            extra={
+                                "extra_fields": {
+                                    "evicted_model_id": victim.spec.model_id,
+                                    "incoming_model_id": model_id,
+                                }
+                            },
+                        )
+                        if len(self.active_heavy_model_ids()) < self._settings.max_active_models:
+                            break
+                active_heavy = self.active_heavy_model_ids()
+                if len(active_heavy) >= self._settings.max_active_models:
+                    raise ResourceLimitError(
+                        "Maximum active heavy model limit reached; unload existing model first.",
+                        details={
+                            "active_heavy_models": active_heavy,
+                            "max_active_models": self._settings.max_active_models,
+                        },
+                    )
             spec_copy = record.spec
             needs_optional_dl = spec_copy.requires_download and not available_locally
 
@@ -326,7 +359,7 @@ class ModelManager:
             is_heavy = record.spec.is_heavy
 
         with self._resource_guard.inference_admission(is_heavy=is_heavy):
-            instance = self.load_model(model_id)
+            instance = self.load_model(model_id, evict_idle_heavy=True)
             with self._lock:
                 record = self._models[model_id]
                 record.active_inference_count += 1

@@ -45,10 +45,13 @@ from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
 from backend.app.services.knowledge_service import KnowledgeService
+from backend.app.services.ocr_service import OcrService
 from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
 from backend.app.services.system_service import SystemService
+from backend.app.services.visual_service import VisualService
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
+from backend.app.vision.clip_encoder import ClipEncoder
 
 logger = get_logger("main")
 
@@ -64,6 +67,7 @@ class AppContainer:
     worker_manager: WorkerManager
     db: DatabaseManager
     text_encoder: TextEncoder
+    clip_encoder: ClipEncoder
     vector_store: QdrantLocalVectorStore
     job_queue: PersistentJobQueue
     job_registry: JobHandlerRegistry
@@ -77,6 +81,8 @@ class AppContainer:
     search_service: SearchService
     job_service: JobService
     system_service: SystemService
+    ocr_service: OcrService
+    visual_service: VisualService
     provider_registry: GenerationProviderRegistry
     conversation_service: ConversationService
     generation_manager: GenerationManager
@@ -95,6 +101,7 @@ def build_container(
     worker_manager = WorkerManager(settings, resource_guard)
     db = DatabaseManager(settings, database_url=database_url)
     text_encoder = TextEncoder(settings, model_manager)
+    clip_encoder = ClipEncoder(settings, model_manager)
     vector_store = QdrantLocalVectorStore(settings)
     job_queue = PersistentJobQueue(db)
     job_registry = create_default_registry(
@@ -102,6 +109,7 @@ def build_container(
         settings=settings,
         worker_manager=worker_manager,
         text_encoder=text_encoder,
+        clip_encoder=clip_encoder,
         vector_store=vector_store,
     )
     job_dispatcher = JobDispatcher(
@@ -144,7 +152,16 @@ def build_container(
         db=db,
         text_encoder=text_encoder,
         vector_store=vector_store,
+        clip_encoder=clip_encoder,
     )
+    ocr_service = OcrService(
+        settings=settings,
+        db=db,
+        queue=job_queue,
+        dispatcher=job_dispatcher,
+        resource_guard=resource_guard,
+    )
+    visual_service = VisualService(settings=settings, db=db)
     job_service = JobService(
         db=db,
         queue=job_queue,
@@ -179,6 +196,7 @@ def build_container(
         worker_manager=worker_manager,
         db=db,
         text_encoder=text_encoder,
+        clip_encoder=clip_encoder,
         vector_store=vector_store,
         job_queue=job_queue,
         job_registry=job_registry,
@@ -192,6 +210,8 @@ def build_container(
         search_service=search_service,
         job_service=job_service,
         system_service=system_service,
+        ocr_service=ocr_service,
+        visual_service=visual_service,
         provider_registry=provider_registry,
         conversation_service=conversation_service,
         generation_manager=generation_manager,

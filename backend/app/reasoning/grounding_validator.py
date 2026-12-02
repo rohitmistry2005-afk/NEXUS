@@ -68,7 +68,7 @@ class GroundingValidator:
                     seen_valid.add(eid)
                     valid_ids.append(eid)
 
-        for match in re.finditer(r"\[(E\d+)\]", payload.answer):
+        for match in re.finditer(r"\[([EV]\d+)\]", payload.answer):
             eid = match.group(1).upper()
             ev = evidence_map.get(eid)
             if ev is None or str(ev["knowledge_base_id"]) != str(knowledge_base_id):
@@ -95,7 +95,7 @@ class GroundingValidator:
 
         # Verify verbatim quotes when the answer explicitly uses long double-quoted spans
         cited_texts_norm = " ".join(
-            " ".join(str(evidence_map[eid]["text"]).lower().split()) for eid in valid_ids
+            " ".join(str(evidence_map[eid].get("text") or "").lower().split()) for eid in valid_ids
         )
         unverified_quotes: list[str] = []
         for q_match in _QUOTED_SPAN_RE.finditer(payload.answer):
@@ -104,9 +104,10 @@ class GroundingValidator:
                 unverified_quotes.append(q_match.group(1)[:120])
 
         # Lightweight lexical consistency check (signalled only as warning, never as entailment)
+        has_visual_citation = any(eid.startswith("V") for eid in valid_ids)
         ans_words = set(_WORD_RE.findall(payload.answer.lower()))
         ev_words = set(_WORD_RE.findall(cited_texts_norm))
-        if ans_words and ev_words:
+        if ans_words and ev_words and not has_visual_citation:
             overlap = len(ans_words & ev_words) / max(1, len(ans_words))
             if overlap < 0.15:
                 warnings.append(
@@ -115,20 +116,20 @@ class GroundingValidator:
                 )
 
         # Enforce sentence-level citation presence on synthesized prose sentences (>=20 chars);
-        # allow multi-sentence verbatim evidence blocks explicitly prefixed with `[En] (source)`
+        # allow multi-sentence verbatim evidence blocks explicitly prefixed with `[En|Vn] (source)`
         uncited_sentences = 0
         for line in payload.answer.strip().splitlines():
             trimmed = line.strip()
             if not trimmed:
                 continue
-            block_match = re.match(r"^\[(E\d+)\]\s+\([^)]+\)", trimmed)
+            block_match = re.match(r"^\[([EV]\d+)\]\s+\([^)]+\)", trimmed)
             if block_match and block_match.group(1).upper() in evidence_map:
                 continue
             for seg in re.split(r"(?<=[.!?])\s+", trimmed):
                 seg_clean = seg.strip()
                 if len(seg_clean) < 20:
                     continue
-                markers = [m.upper() for m in re.findall(r"\[(E\d+)\]", seg_clean)]
+                markers = [m.upper() for m in re.findall(r"\[([EV]\d+)\]", seg_clean)]
                 if not any(m in evidence_map for m in markers):
                     uncited_sentences += 1
 
@@ -139,7 +140,7 @@ class GroundingValidator:
                 )
             if uncited_sentences > 0:
                 warnings.append(
-                    f"{uncited_sentences} substantive sentence(s) lacked explicit [En] citations."
+                    f"{uncited_sentences} substantive sentence(s) lacked explicit citations."
                 )
             if unverified_quotes:
                 warnings.append(

@@ -7,11 +7,12 @@ from typing import Any
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import ContextBudgetExceededError
-from backend.app.providers.contracts import PromptEvidence
+from backend.app.providers.contracts import PromptEvidence, PromptVisualEvidence
 
 _TOKEN_ESTIMATION_METHOD = "char_div_4_approx"
 _SCHEMA_OVERHEAD_TOKENS = 96
 _EVIDENCE_METADATA_TOKENS = 24
+_VISUAL_ITEM_TOKEN_ESTIMATE = 180
 _TURN_OVERHEAD_TOKENS = 8
 
 
@@ -26,6 +27,24 @@ class BuiltContext:
     total_context_chars: int
     token_estimation_method: str = _TOKEN_ESTIMATION_METHOD
     warnings: list[str] = field(default_factory=list)
+    visual_evidences: list[PromptVisualEvidence] = field(default_factory=list)
+    visual_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
+    visual_payload_bytes: int = 0
+
+    @property
+    def combined_evidence_map(self) -> dict[str, dict[str, Any]]:
+        merged: dict[str, dict[str, Any]] = dict(self.evidence_map)
+        for vid, vitem in self.visual_evidence_map.items():
+            annotated = dict(vitem)
+            annotated.setdefault(
+                "text",
+                vitem.get("ocr_text_preview")
+                or vitem.get("nearby_text")
+                or f"Visual asset {vitem.get('source_filename', vid)}",
+            )
+            annotated["modality"] = "visual"
+            merged[vid] = annotated
+        return merged
 
 
 class ContextBuilder:
@@ -46,6 +65,7 @@ class ContextBuilder:
         selected_candidates: list[dict[str, Any]],
         recent_messages: list[dict[str, str]],
         system_instructions: str,
+        selected_visual_candidates: list[dict[str, Any]] | None = None,
     ) -> BuiltContext:
         budget = self._settings.generation_max_input_tokens
         max_chars = self._settings.rag_max_context_chars
@@ -108,11 +128,75 @@ class ContextBuilder:
             prompt_evidences.append(pe)
             evidence_map[ev_id] = item
 
-        if selected_candidates and not prompt_evidences:
+        visual_cands = list(selected_visual_candidates or [])
+        prompt_visual_evidences: list[PromptVisualEvidence] = []
+        visual_evidence_map: dict[str, dict[str, Any]] = {}
+        visual_payload_bytes = 0
+        max_visual_items = self._settings.multimodal_max_visual_evidence
+        max_payload_bytes = self._settings.multimodal_external_max_payload_bytes
+        max_per_image_bytes = self._settings.multimodal_external_max_image_bytes
+        next_v_idx = 1
+
+        for vitem in visual_cands[:max_visual_items]:
+            ocr_prev = (vitem.get("ocr_text_preview") or "").strip()
+            v_tokens = _VISUAL_ITEM_TOKEN_ESTIMATE + self._approx_tokens(ocr_prev)
+            if used_tokens + v_tokens > budget:
+                warnings.append(
+                    f"Skipped visual evidence '{vitem.get('source_filename')}' due to token budget."
+                )
+                continue
+            deriv_rel = str(vitem.get("derivative_storage_reference") or "")
+            deriv_size = 0
+            if deriv_rel:
+                rel_clean = deriv_rel.removeprefix("processed/")
+                deriv_path = (self._settings.resolved_processed_dir / rel_clean).resolve()
+                if deriv_path.is_file():
+                    deriv_size = deriv_path.stat().st_size
+            if deriv_size > max_per_image_bytes or (
+                visual_payload_bytes + deriv_size > max_payload_bytes
+            ):
+                warnings.append(
+                    f"Excluded oversized visual derivative '{vitem.get('source_filename')}' "
+                    f"({deriv_size} bytes) to stay within visual payload ceiling."
+                )
+                continue
+
+            vid = f"V{next_v_idx}"
+            next_v_idx += 1
+            used_tokens += v_tokens
+            visual_payload_bytes += deriv_size
+            pve = PromptVisualEvidence(
+                evidence_id=vid,
+                visual_asset_id=str(vitem["visual_asset_id"]),
+                source_id=str(vitem["source_id"]),
+                source_filename=str(vitem["source_filename"]),
+                asset_type=str(vitem.get("asset_type") or "STANDALONE_IMAGE"),
+                media_type="image/png",
+                width=int(vitem.get("width") or 0),
+                height=int(vitem.get("height") or 0),
+                content_generation=int(vitem["content_generation"]),
+                visual_index_generation=int(vitem["visual_index_generation"]),
+                image_hash=str(vitem.get("image_hash") or ""),
+                score=float(vitem["score"]),
+                derivative_storage_reference=deriv_rel,
+                page_number=vitem.get("page_number"),
+                bounding_box=vitem.get("bounding_box"),
+                coordinate_space=str(vitem.get("coordinate_space") or "IMAGE_PIXELS"),
+                ocr_text_preview=ocr_prev or None,
+                nearby_text=vitem.get("nearby_text"),
+                model_revision=str(vitem.get("model_revision") or ""),
+            )
+            prompt_visual_evidences.append(pve)
+            visual_evidence_map[vid] = vitem
+
+        if (selected_candidates or visual_cands) and not (
+            prompt_evidences or prompt_visual_evidences
+        ):
             raise ContextBudgetExceededError(
                 "All retrieved evidence passages exceed the configured input context budget.",
                 details={
                     "candidates_count": len(selected_candidates),
+                    "visual_candidates_count": len(visual_cands),
                     "budget_tokens": budget,
                     "max_context_chars": max_chars,
                     "estimated_base_tokens": reserved_base,
@@ -144,4 +228,7 @@ class ContextBuilder:
             total_context_chars=used_chars,
             token_estimation_method=_TOKEN_ESTIMATION_METHOD,
             warnings=list(dict.fromkeys(warnings)),
+            visual_evidences=prompt_visual_evidences,
+            visual_evidence_map=visual_evidence_map,
+            visual_payload_bytes=visual_payload_bytes,
         )

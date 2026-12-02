@@ -1,0 +1,3 @@
+# Phase 6 OCR and lightweight visual preprocessing dependencies (no SciPy/OpenCV)
+pillow==13.0.0
+pytesseract==0.3.13

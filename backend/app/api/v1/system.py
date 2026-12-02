@@ -50,3 +50,10 @@ def get_workers(
     system_service: SystemService = Depends(get_system_service),
 ) -> WorkersResponse:
     return WorkersResponse(**system_service.get_workers())
+
+
+@router.get("/ocr")
+def get_ocr_diagnostics(
+    system_service: SystemService = Depends(get_system_service),
+) -> dict[str, object]:
+    return system_service.get_ocr_diagnostics()

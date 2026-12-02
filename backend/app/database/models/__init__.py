@@ -14,7 +14,9 @@ from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.models.knowledge_base import KnowledgeBase
 from backend.app.database.models.lifecycle_event import LifecycleEvent
 from backend.app.database.models.message import Message
+from backend.app.database.models.ocr_result import OCRResult
 from backend.app.database.models.source import Source
+from backend.app.database.models.visual_asset import VisualAsset, VisualVectorReference
 
 __all__ = [
     "KnowledgeBase",
@@ -32,4 +34,7 @@ __all__ = [
     "Citation",
     "GenerationRun",
     "GenerationEvidence",
+    "VisualAsset",
+    "VisualVectorReference",
+    "OCRResult",
 ]

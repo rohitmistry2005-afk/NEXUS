@@ -64,7 +64,7 @@ class LocalExtractiveProvider(GenerationProvider):
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelledError("Local extractive generation was cancelled.")
 
-        if not request.evidences:
+        if not request.evidences and not request.visual_evidences:
             payload = StructuredGenerationPayload(
                 answer=(
                     "The selected knowledge base does not contain sufficient evidence "
@@ -115,6 +115,20 @@ class LocalExtractiveProvider(GenerationProvider):
             if len(claims) >= 3:
                 break
 
+        has_visual = False
+        for ve in request.visual_evidences[:3]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Local extractive generation was cancelled.")
+            has_visual = True
+            v_loc = f"{ve.source_filename}, {ve.asset_type}"
+            if ve.page_number is not None:
+                v_loc += f", p. {ve.page_number}"
+            v_desc = f"Retrieved visual match (CLIP similarity {ve.score:.3f})"
+            if ve.ocr_text_preview:
+                v_desc += f"; OCR text: {ve.ocr_text_preview[:240]}"
+            lines.append(f"[{ve.evidence_id}] ({v_loc}) {v_desc}")
+            claims.append(StructuredClaim(text=v_desc[:1500], evidence_ids=[ve.evidence_id]))
+
         if not claims:
             payload = StructuredGenerationPayload(
                 answer=(
@@ -135,21 +149,29 @@ class LocalExtractiveProvider(GenerationProvider):
                 latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             )
 
+        gen_mode = "visual_retrieval" if has_visual else "extractive"
+        limitations = [
+            "Generated using local extractive fallback without generative LLM synthesis."
+        ]
+        if has_visual:
+            limitations.append(
+                "Local mode returns CLIP-retrieved visual matches and OCR text without "
+                "deep local VLM visual reasoning."
+            )
+
         answer = "\n\n".join(lines)
         payload = StructuredGenerationPayload(
             answer=answer,
             claims=claims,
             insufficient_evidence=False,
-            limitations=[
-                "Generated using local extractive fallback without generative LLM synthesis."
-            ],
+            limitations=limitations,
         )
         return GenerationResponse(
             content=answer,
             structured_payload=payload,
             provider=self.provider_id,
             model_identifier=None,
-            generation_mode="extractive",
+            generation_mode=gen_mode,
             finish_reason="stop",
             input_tokens=None,
             output_tokens=None,

@@ -309,3 +309,33 @@ class GenerationConflictError(NexusError):
     http_status = 409
 
 
+class VisualModelUnavailableError(NexusError):
+    error_code = "VISUAL_MODEL_UNAVAILABLE"
+    http_status = 503
+
+
+class OcrUnavailableError(NexusError):
+    error_code = "OCR_UNAVAILABLE"
+    http_status = 503
+
+
+class OcrProcessingError(NexusError):
+    error_code = "OCR_PROCESSING_ERROR"
+    http_status = 422
+
+
+class ImageValidationError(NexusError):
+    error_code = "IMAGE_VALIDATION_ERROR"
+    http_status = 400
+
+
+class VisualAssetNotFoundError(NexusError):
+    error_code = "VISUAL_ASSET_NOT_FOUND"
+    http_status = 404
+
+
+class ExternalVisualNotAuthorizedError(NexusError):
+    error_code = "EXTERNAL_VISUAL_NOT_AUTHORIZED"
+    http_status = 403
+
+

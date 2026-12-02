@@ -35,8 +35,10 @@ class CitationSummaryResponse(BaseModel):
     citation_id: UUID
     message_id: UUID
     evidence_id: str
+    modality: str = "text"
     source_id: UUID | None = None
     chunk_id: UUID | None = None
+    visual_asset_id: UUID | None = None
     filename: str
     content_generation: int
     index_generation: int
@@ -46,6 +48,9 @@ class CitationSummaryResponse(BaseModel):
     excerpt: str | None = None
     similarity_score: float
     availability_status: str
+    extraction_method: str | None = None
+    coordinate_space: str | None = None
+    model_revision: str | None = None
     created_at: datetime
 
 
@@ -79,6 +84,8 @@ class ChatRequest(BaseModel):
     source_ids: list[UUID] | None = None
     provider: str = Field(default="local", max_length=32)
     allow_external_generation: bool = False
+    include_visual_evidence: bool = True
+    allow_external_visual_generation: bool = False
     top_k: int = Field(default=5, ge=1, le=50)
 
 
@@ -97,6 +104,9 @@ class ChatResponse(BaseModel):
     citations: list[CitationSummaryResponse] = Field(default_factory=list)
     grounding_status: str
     external_data_transmitted: bool
+    external_visual_authorized: bool = False
+    visual_evidence_count: int = 0
+    external_image_payload_bytes: int = 0
     external_transmission_status: str = "NOT_AUTHORIZED"
     external_attempts_count: int = 0
     external_retries_count: int = 0
@@ -134,6 +144,9 @@ class GenerationRunResponse(BaseModel):
     total_latency_ms: float | None = None
     validation_status: str | None = None
     external_transmission_authorized: bool
+    external_visual_authorized: bool = False
+    visual_evidence_count: int = 0
+    external_image_payload_bytes: int = 0
     transmission_status: str = "NOT_AUTHORIZED"
     provider_attempts_count: int = 0
     provider_retries_count: int = 0

@@ -12,6 +12,7 @@ from backend.app.core.storage_manager import StorageManager
 from backend.app.core.worker_manager import WorkerManager
 from backend.app.database.session import DatabaseManager
 from backend.app.jobs.dispatcher import JobHandlerRegistry
+from backend.app.vision.ocr_engine import TesseractOcrEngine
 
 
 class SystemService:
@@ -88,3 +89,6 @@ class SystemService:
 
     def get_workers(self) -> dict[str, Any]:
         return self._workers.get_worker_status()
+
+    def get_ocr_diagnostics(self) -> dict[str, Any]:
+        return TesseractOcrEngine(self._settings).get_availability()

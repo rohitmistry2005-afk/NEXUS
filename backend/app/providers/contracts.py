@@ -49,6 +49,31 @@ class PromptEvidence:
 
 
 @dataclass(frozen=True)
+class PromptVisualEvidence:
+    """Bounded derivative visual evidence record passed into multimodal generation."""
+
+    evidence_id: str
+    visual_asset_id: str
+    source_id: str
+    source_filename: str
+    asset_type: str
+    media_type: str
+    width: int
+    height: int
+    content_generation: int
+    visual_index_generation: int
+    image_hash: str
+    score: float
+    derivative_storage_reference: str
+    page_number: int | None = None
+    bounding_box: list[float] | None = None
+    coordinate_space: str = "IMAGE_PIXELS"
+    ocr_text_preview: str | None = None
+    nearby_text: str | None = None
+    model_revision: str = ""
+
+
+@dataclass(frozen=True)
 class GenerationRequest:
     """Provider-independent generation invocation request."""
 
@@ -62,6 +87,8 @@ class GenerationRequest:
     timeout_seconds: int
     correlation_id: str | None = None
     temperature: float = 0.1
+    visual_evidences: list[PromptVisualEvidence] = field(default_factory=list)
+    allow_external_visual: bool = False
 
 
 @dataclass

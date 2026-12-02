@@ -10,7 +10,9 @@ from backend.app.api.dependencies import (
     get_content_service,
     get_index_service,
     get_ingestion_service,
+    get_ocr_service,
     get_source_service,
+    get_visual_service,
 )
 from backend.app.schemas.chunk import ChunkResponse
 from backend.app.schemas.common import PaginatedResponse
@@ -29,10 +31,18 @@ from backend.app.schemas.vector import (
     EmbedRequest,
     SourceIndexStatusResponse,
 )
+from backend.app.schemas.vision import (
+    OcrResultResponse,
+    OcrTriggerRequest,
+    VisualAssetResponse,
+    VisualIndexStatusResponse,
+)
 from backend.app.services.content_service import ContentService
 from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
+from backend.app.services.ocr_service import OcrService
 from backend.app.services.source_service import SourceService
+from backend.app.services.visual_service import VisualService
 
 router = APIRouter(prefix="/sources", tags=["Sources"])
 
@@ -286,3 +296,81 @@ def get_source_index_status(
     index_service: IndexService = Depends(get_index_service),
 ) -> SourceIndexStatusResponse:
     return SourceIndexStatusResponse(**index_service.get_source_index_status(str(source_id)))
+
+
+@router.post("/{source_id}/ocr", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED)
+def trigger_source_ocr(
+    source_id: UUID,
+    payload: OcrTriggerRequest | None = None,
+    ocr_service: OcrService = Depends(get_ocr_service),
+) -> JobResponse:
+    req = payload or OcrTriggerRequest()
+    job = ocr_service.queue_ocr(
+        source_id=str(source_id),
+        strategy=req.strategy,
+        page_numbers=req.page_numbers,
+        priority=req.priority,
+    )
+    return JobResponse.model_validate(job)
+
+
+@router.get("/{source_id}/ocr", response_model=list[OcrResultResponse])
+def list_source_ocr_results(
+    source_id: UUID,
+    ocr_service: OcrService = Depends(get_ocr_service),
+) -> list[OcrResultResponse]:
+    return [OcrResultResponse(**item) for item in ocr_service.list_for_source(str(source_id))]
+
+
+@router.post(
+    "/{source_id}/visual-index",
+    response_model=EmbedJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def index_source_visuals(
+    source_id: UUID,
+    payload: EmbedRequest | None = None,
+    index_service: IndexService = Depends(get_index_service),
+) -> EmbedJobResponse:
+    req = payload or EmbedRequest()
+    job = index_service.queue_visual_embedding(
+        source_id=str(source_id),
+        force_reindex=req.force_reindex,
+        priority=req.priority,
+    )
+    return EmbedJobResponse(
+        job_id=UUID(job.id),
+        source_id=UUID(str(job.source_id)),
+        knowledge_base_id=UUID(job.knowledge_base_id),
+        job_type=job.job_type,
+        status=job.status,
+        priority=job.priority,
+        content_generation=int((job.payload_json or {}).get("content_generation", 0)),
+        created_at=job.created_at,
+    )
+
+
+@router.get("/{source_id}/visual-index-status", response_model=VisualIndexStatusResponse)
+def get_source_visual_index_status(
+    source_id: UUID,
+    index_service: IndexService = Depends(get_index_service),
+) -> VisualIndexStatusResponse:
+    return VisualIndexStatusResponse(**index_service.get_visual_index_status(str(source_id)))
+
+
+@router.get("/{source_id}/visual-assets", response_model=PaginatedResponse[VisualAssetResponse])
+def list_source_visual_assets(
+    source_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    visual_service: VisualService = Depends(get_visual_service),
+) -> PaginatedResponse[VisualAssetResponse]:
+    items, total = visual_service.list_for_source(
+        str(source_id), offset=offset, limit=limit
+    )
+    return PaginatedResponse(
+        items=[VisualAssetResponse(**item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )

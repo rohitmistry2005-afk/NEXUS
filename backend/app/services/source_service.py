@@ -29,10 +29,12 @@ from backend.app.database.repositories.vector_repository import (
     SourceIndexStateRepository,
     VectorReferenceRepository,
 )
+from backend.app.database.repositories.visual_repository import VisualAssetRepository
 from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.contracts import SourceStatus
 from backend.app.ingestion.lifecycle import LifecycleEventType, LifecycleService
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
+from backend.app.vision.visual_asset_manager import VisualAssetManager
 
 logger = get_logger("source_service")
 
@@ -61,6 +63,7 @@ class SourceService:
         self._vector_store = vector_store
         self._vec_repo = VectorReferenceRepository()
         self._state_repo = SourceIndexStateRepository()
+        self._visual_repo = VisualAssetRepository()
         self._lifecycle_repo = LifecycleRepository()
         self._citation_repo = CitationRepository()
 
@@ -188,6 +191,10 @@ class SourceService:
             kb_id = source.knowledge_base_id
             prev_gen = source.content_generation
             point_ids = self._vec_repo.mark_all_invalidated_for_source(session, source_id)
+            visual_point_ids = self._visual_repo.mark_vector_refs_stale(
+                session, source_id=source_id, exclude_generation=None
+            )
+            self._visual_repo.mark_stale_for_source(session, source_id=source_id)
             for idx_state in self._state_repo.list_by_source(session, source_id):
                 idx_state.index_status = "DELETING"
                 idx_state.updated_at = datetime.now(UTC)
@@ -217,6 +224,20 @@ class SourceService:
                     },
                 )
                 vec_outbox_id = vec_evt.id
+            if visual_point_ids:
+                LifecycleService().record_event(
+                    session,
+                    source_id=source.id,
+                    knowledge_base_id=kb_id,
+                    content_generation=prev_gen,
+                    event_type=LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED,
+                    payload={
+                        "collection_name": self._storage.settings.qdrant_visual_collection_name,
+                        "deleted_source_id": source.id,
+                        "point_ids": visual_point_ids,
+                        "delete_all_for_source": True,
+                    },
+                )
 
         # Delete physical uploaded file ONLY for server-verified uploads inside <kb_id>/<source_id>/
         if is_verified_upload and rel_to_delete:
@@ -245,7 +266,10 @@ class SourceService:
                         details={"source_id": source_id},
                     ) from exc
 
+        VisualAssetManager(self._storage.settings).cleanup_source_files(kb_id, source_id)
+
         vector_cleaned = False
+        visual_cleaned = False
         if self._vector_store is not None:
             try:
                 if point_ids:
@@ -255,6 +279,17 @@ class SourceService:
             except Exception as exc:
                 logger.warning(
                     "Vector cleanup deferred to outbox reconciliation during source deletion",
+                    extra={"extra_fields": {"source_id": source_id, "error": str(exc)}},
+                )
+            try:
+                vis_col = self._storage.settings.qdrant_visual_collection_name
+                if visual_point_ids:
+                    self._vector_store.delete_points(visual_point_ids, collection_name=vis_col)
+                self._vector_store.delete_by_source(source_id, collection_name=vis_col)
+                visual_cleaned = True
+            except Exception as exc:
+                logger.warning(
+                    "Visual vector cleanup deferred to outbox reconciliation during deletion",
                     extra={"extra_fields": {"source_id": source_id, "error": str(exc)}},
                 )
 
@@ -282,6 +317,14 @@ class SourceService:
                         payload={"deleted_source_id": source_id, "point_count": len(point_ids)},
                         status="COMPLETED",
                     )
+                if visual_cleaned and visual_point_ids:
+                    for pending_evt in self._lifecycle_repo.list_pending(session, limit=200):
+                        if (
+                            pending_evt.event_type
+                            == LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED.value
+                            and pending_evt.source_id == source_id
+                        ):
+                            self._lifecycle_repo.mark_completed(session, pending_evt)
                 self._citation_repo.purge_for_deleted_source(session, source_id)
                 self._chunk_repo.delete_for_source(session, source_id)
                 self._content_repo.delete_for_source(session, source_id)

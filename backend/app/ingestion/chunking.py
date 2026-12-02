@@ -125,6 +125,30 @@ class TokenAwareChunker:
                     details={"max_chunks": self._settings.max_chunks_per_source},
                 )
 
+            ocr_unit = next(
+                (s.unit for s in segs if s.unit.metadata.get("extraction_method") == "ocr"),
+                None,
+            )
+            chunk_meta = {
+                "model_compatible": self._tokenizer.is_model_compatible,
+                "page_numbers": pages,
+                "unit_types": [s.unit.unit_type for s in segs],
+            }
+            if ocr_unit is not None:
+                chunk_meta["extraction_method"] = "ocr"
+                for key in (
+                    "ocr_engine",
+                    "ocr_version",
+                    "ocr_language",
+                    "mean_confidence",
+                    "visual_asset_id",
+                    "coordinate_space",
+                ):
+                    if key in ocr_unit.metadata and ocr_unit.metadata[key] is not None:
+                        chunk_meta[key] = ocr_unit.metadata[key]
+                if ocr_unit.bounding_box is not None:
+                    chunk_meta["bounding_box"] = list(ocr_unit.bounding_box)
+
             chunks.append(
                 ChunkRecord(
                     sequence_index=len(chunks),
@@ -141,11 +165,7 @@ class TokenAwareChunker:
                     heading_path=list(primary_unit.heading_path),
                     primary_unit_sequence=primary_unit.sequence_index,
                     contributing_unit_sequences=contributing,
-                    metadata={
-                        "model_compatible": self._tokenizer.is_model_compatible,
-                        "page_numbers": pages,
-                        "unit_types": [s.unit.unit_type for s in segs],
-                    },
+                    metadata=chunk_meta,
                 )
             )
 
