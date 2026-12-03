@@ -30,6 +30,8 @@ class TesseractOcrEngine:
         self._lock = threading.Lock()
 
     def get_availability(self) -> dict[str, Any]:
+        from backend.app.core.security import is_symlink_or_reparse_point
+
         exe = self._settings.resolved_tesseract_executable
         if not self._settings.ocr_enabled:
             return {
@@ -38,6 +40,14 @@ class TesseractOcrEngine:
                 "engine": self._settings.ocr_engine,
                 "executable_path": str(exe),
                 "reason": "OCR disabled via NEXUS_OCR_ENABLED=false.",
+            }
+        if is_symlink_or_reparse_point(exe):
+            return {
+                "available": False,
+                "status": "UNSAFE_EXECUTABLE",
+                "engine": self._settings.ocr_engine,
+                "executable_path": str(exe),
+                "reason": "Configured Tesseract executable is an unsafe symlink/reparse point.",
             }
         if not exe.is_file():
             return {

@@ -104,6 +104,7 @@ class VisualRetriever:
             return [], 0
 
         visual_col = self._settings.qdrant_visual_collection_name
+        preprocessor = ImagePreprocessor(self._settings)
         verified: list[dict[str, Any]] = []
         filtered = 0
         allowed_at_set = {a.strip() for a in asset_types if a.strip()} if asset_types else None
@@ -140,9 +141,28 @@ class VisualRetriever:
                 if allowed_at_set is not None and asset.asset_type not in allowed_at_set:
                     filtered += 1
                     continue
+                try:
+                    preprocessor.verify_managed_derivative(
+                        asset.derivative_storage_reference,
+                        expected_sha256=getattr(asset, "derivative_sha256", None),
+                        expected_byte_size=getattr(asset, "derivative_byte_size", None),
+                    )
+                except Exception:
+                    filtered += 1
+                    continue
 
                 ocr_row = self._ocr_repo.get_for_visual_asset(
                     session, visual_asset_id=asset.id
+                )
+                occs = self._visual_repo.list_occurrences_for_asset(
+                    session, visual_asset_id=asset.id
+                )
+                occ_pages = sorted({o.page_number for o in occs if o.page_number is not None})
+                if not occ_pages and asset.page_number is not None:
+                    occ_pages = [asset.page_number]
+                occ_count = max(
+                    len(occs),
+                    int((asset.metadata_json or {}).get("occurrence_count") or 1),
                 )
                 ocr_preview = (
                     ocr_row.extracted_text[:400].strip()
@@ -177,6 +197,10 @@ class VisualRetriever:
                     ocr_text_preview=ocr_preview,
                     ocr_mean_confidence=ocr_conf,
                     nearby_text=nearby,
+                    occurrence_pages=occ_pages,
+                    occurrence_count=occ_count,
+                    derivative_sha256=getattr(asset, "derivative_sha256", None),
+                    derivative_byte_size=getattr(asset, "derivative_byte_size", None),
                 )
                 verified.append(ev.to_dict())
 

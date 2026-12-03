@@ -36,6 +36,18 @@ class OcrResultResponse(BaseModel):
     created_at: datetime
 
 
+class VisualAssetOccurrenceResponse(BaseModel):
+    id: UUID
+    visual_asset_id: UUID
+    page_number: int | None = None
+    occurrence_index: int = 0
+    bounding_box: list[float] | None = None
+    coordinate_space: str = "PDF_POINTS"
+    extraction_method: str
+    nearby_text: str | None = None
+    created_at: datetime
+
+
 class VisualAssetResponse(BaseModel):
     id: UUID
     knowledge_base_id: UUID
@@ -54,8 +66,11 @@ class VisualAssetResponse(BaseModel):
     processing_status: str
     derivative_storage_reference: str
     thumbnail_storage_reference: str | None = None
+    derivative_sha256: str | None = None
+    derivative_byte_size: int | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     ocr_result: OcrResultResponse | None = None
+    occurrences: list[VisualAssetOccurrenceResponse] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -106,6 +121,8 @@ class VisualSearchHitResponse(BaseModel):
     ocr_text_preview: str | None = None
     ocr_mean_confidence: float | None = None
     nearby_text: str | None = None
+    occurrence_pages: list[int] = Field(default_factory=list)
+    occurrence_count: int = 1
 
 
 class VisualSearchResponse(BaseModel):

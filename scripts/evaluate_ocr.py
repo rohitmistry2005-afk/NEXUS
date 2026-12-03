@@ -19,6 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from backend.app.core.config import Settings  # noqa: E402
 from backend.app.evaluation import compute_cer, compute_wer, summarize_ocr_evaluation  # noqa: E402
+from backend.app.vision.image_preprocessor import ImagePreprocessor  # noqa: E402
 from backend.app.vision.ocr_engine import TesseractOcrEngine  # noqa: E402
 from backend.app.vision.pdf_visual_extractor import PdfVisualExtractor  # noqa: E402
 
@@ -33,21 +34,24 @@ def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
 def _render_card(
     text: str,
     *,
+    width: int = 960,
+    height: int = 240,
+    font_size: int = 34,
     bg: tuple[int, int, int] = (255, 255, 255),
     fg: tuple[int, int, int] = (0, 0, 0),
     rotate: int = 0,
     noise: bool = False,
 ) -> Image.Image:
-    im = Image.new("RGB", (900, 220), bg)
+    im = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(im)
-    draw.text((40, 75), text, fill=fg, font=_load_font(34))
+    draw.multiline_text((40, 55), text, fill=fg, font=_load_font(font_size), spacing=12)
     if noise:
         rng = random.Random(42)
         arr = np.asarray(im, dtype=np.int16)
-        for _ in range(1800):
-            x = rng.randint(0, 899)
-            y = rng.randint(0, 219)
-            arr[y, x] = np.clip(arr[y, x] - 70, 0, 255)
+        for _ in range(2200):
+            x = rng.randint(0, width - 1)
+            y = rng.randint(0, height - 1)
+            arr[y, x] = np.clip(arr[y, x] - 75, 0, 255)
         im = Image.fromarray(arr.astype(np.uint8), mode="RGB")
     if rotate:
         im = im.rotate(rotate, expand=True, fillcolor=bg)
@@ -64,6 +68,17 @@ def main() -> int:
         if not avail.get("available"):
             print(json.dumps({"status": "UNAVAILABLE", "reason": avail.get("reason")}, indent=2))
             return 1
+
+        # EXIF orientation=6 fixture decoded through safe EXIF transpose pipeline
+        exif_src = _render_card("EXIF ORIENTATION GUARD 2026")
+        exif_rot = exif_src.rotate(90, expand=True)
+        exif_meta = exif_rot.getexif()
+        exif_meta[274] = 6
+        exif_buf = io.BytesIO()
+        exif_rot.save(exif_buf, format="JPEG", quality=95, exif=exif_meta.tobytes())
+        exif_clean, _, _ = ImagePreprocessor.load_safe_rgb(
+            exif_buf.getvalue(), max_pixels=cfg.max_decoded_pixels
+        )
 
         cases = [
             (
@@ -93,8 +108,40 @@ def main() -> int:
             (
                 "slight_tilt",
                 "HYBRID MULTIMODAL RETRIEVAL",
-                _render_card("HYBRID MULTIMODAL RETRIEVAL", rotate=2),
+                _render_card("HYBRID MULTIMODAL RETRIEVAL", rotate=3),
                 "document_scan",
+            ),
+            (
+                "multiline_block",
+                "BATCH INGESTION PIPELINE LOCAL QDRANT VECTOR STORE",
+                _render_card(
+                    "BATCH INGESTION PIPELINE\nLOCAL QDRANT VECTOR STORE",
+                    height=260,
+                    font_size=32,
+                ),
+                "document_scan",
+            ),
+            (
+                "small_table_font",
+                "QUARTER REVENUE 14250 USD",
+                _render_card("QUARTER REVENUE 14250 USD", font_size=22),
+                "document_scan",
+            ),
+            (
+                "exif_rotated_scan",
+                "EXIF ORIENTATION GUARD 2026",
+                exif_clean,
+                "document_scan",
+            ),
+            (
+                "dark_banner_scene",
+                "SYSTEM TELEMETRY NODE",
+                _render_card(
+                    "SYSTEM TELEMETRY NODE",
+                    bg=(25, 32, 48),
+                    fg=(245, 248, 255),
+                ),
+                "scene_text",
             ),
         ]
 

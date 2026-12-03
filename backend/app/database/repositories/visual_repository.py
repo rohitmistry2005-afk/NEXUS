@@ -8,7 +8,11 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.app.database.models.visual_asset import VisualAsset, VisualVectorReference
+from backend.app.database.models.visual_asset import (
+    VisualAsset,
+    VisualAssetOccurrence,
+    VisualVectorReference,
+)
 
 
 class VisualAssetRepository:
@@ -169,3 +173,23 @@ class VisualAssetRepository:
         )
         session.flush()
         return int(res.rowcount or 0)
+
+    def create_occurrence(self, session: Session, **kwargs: Any) -> VisualAssetOccurrence:
+        obj = VisualAssetOccurrence(**kwargs)
+        session.add(obj)
+        session.flush()
+        session.refresh(obj)
+        return obj
+
+    def list_occurrences_for_asset(
+        self, session: Session, *, visual_asset_id: str
+    ) -> list[VisualAssetOccurrence]:
+        stmt = (
+            select(VisualAssetOccurrence)
+            .where(VisualAssetOccurrence.visual_asset_id == visual_asset_id)
+            .order_by(
+                VisualAssetOccurrence.page_number.asc(),
+                VisualAssetOccurrence.occurrence_index.asc(),
+            )
+        )
+        return list(session.scalars(stmt).all())

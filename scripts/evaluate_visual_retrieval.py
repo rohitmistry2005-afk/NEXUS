@@ -165,7 +165,42 @@ def main() -> int:
                     relevant_by_kind[kind].add(up["source_id"])
                     total_assets += 1
 
-            # Evaluate text-to-image + image-to-image across all 8 concepts (16 labelled queries)
+            # Add synthetic vector-drawn PDF bar chart & multi-page repeated diagram PDF
+            import pymupdf
+
+            vdoc = pymupdf.open()
+            vpage = vdoc.new_page(width=595, height=842)
+            vpage.insert_text((60, 70), "Quarterly Performance Bar Chart Diagram", fontsize=14)
+            shape = vpage.new_shape()
+            bar_specs = [
+                (80, 320, 130, 420, (0.15, 0.35, 0.85)),
+                (150, 260, 200, 420, (0.15, 0.65, 0.35)),
+                (220, 210, 270, 420, (0.85, 0.25, 0.20)),
+                (290, 280, 340, 420, (0.90, 0.65, 0.15)),
+            ]
+            for x0, y0, x1, y1, col in bar_specs:
+                shape.draw_rect(pymupdf.Rect(x0, y0, x1, y1))
+                shape.finish(fill=col, color=(0, 0, 0), width=1.5)
+            shape.draw_line(pymupdf.Point(65, 422), pymupdf.Point(365, 422))
+            shape.finish(color=(0, 0, 0), width=2)
+            shape.commit()
+            up_vec = client.post(
+                "/api/v1/sources/upload",
+                data={"knowledge_base_id": kb_a, "auto_ingest": "true"},
+                files={"file": ("vector_barchart.pdf", vdoc.tobytes(), "application/pdf")},
+            )
+            assert up_vec.status_code == 201, up_vec.text
+            vec_src = up_vec.json()["source_id"]
+            ing_vec = _wait_job(client, up_vec.json()["ingestion_job_id"])
+            assert ing_vec["status"] == "COMPLETED", ing_vec
+            vj_vec_resp = client.post(f"/api/v1/sources/{vec_src}/visual-index")
+            assert vj_vec_resp.status_code in (200, 202), vj_vec_resp.text
+            vj_vec = vj_vec_resp.json()
+            _wait_job(client, vj_vec["job_id"])
+            relevant_by_kind["bar_chart"].add(vec_src)
+            total_assets += 1
+
+            # Evaluate text-to-image + image-to-image + held-out vector-chart query
             text_cases = []
             image_cases = []
             for kind, prompt in concepts:
@@ -200,6 +235,24 @@ def main() -> int:
                         "latency_ms": res_img["elapsed_ms"],
                     }
                 )
+
+            heldout_vec = client.post(
+                "/api/v1/search/visual/text",
+                json={
+                    "query": "vertical colored bar chart on white page",
+                    "knowledge_base_id": kb_a,
+                    "top_k": 5,
+                    "require_kb_scope": True,
+                },
+            ).json()
+            text_cases.append(
+                {
+                    "query": "heldout_vector_pdf_bar_chart",
+                    "ranked_ids": [r["source_id"] for r in heldout_vec["results"]],
+                    "relevant_ids": relevant_by_kind["bar_chart"],
+                    "latency_ms": heldout_vec["elapsed_ms"],
+                }
+            )
 
             cross_kb = client.post(
                 "/api/v1/search/visual/text",

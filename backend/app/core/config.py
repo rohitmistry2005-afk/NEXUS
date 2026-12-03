@@ -192,6 +192,18 @@ class Settings(BaseSettings):
     pdf_visual_min_width: int = Field(default=96, ge=16, le=512)
     pdf_visual_min_height: int = Field(default=96, ge=16, le=512)
     pdf_max_visual_assets_per_source: int = Field(default=24, ge=1, le=200)
+    # Phase 6.1 PDF page-render memory caps, vector diagrams & occurrence tracking
+    pdf_render_max_pixels: int = Field(default=16_000_000, ge=250_000, le=50_000_000)
+    pdf_render_max_rgb_bytes: int = Field(
+        default=48 * 1024 * 1024, ge=1_000_000, le=150 * 1024 * 1024
+    )
+    pdf_render_min_dpi: int = Field(default=96, ge=72, le=175)
+    pdf_vector_diagram_extraction_enabled: bool = True
+    pdf_vector_diagram_max_per_page: int = Field(default=3, ge=0, le=10)
+    pdf_vector_diagram_max_per_source: int = Field(default=16, ge=0, le=50)
+    pdf_vector_diagram_min_width_pt: float = Field(default=90.0, ge=24.0, le=500.0)
+    pdf_vector_diagram_min_height_pt: float = Field(default=70.0, ge=24.0, le=500.0)
+    pdf_max_occurrences_per_asset: int = Field(default=100, ge=1, le=500)
     multimodal_max_text_evidence: int = Field(default=5, ge=1, le=15)
     multimodal_max_visual_evidence: int = Field(default=3, ge=0, le=4)
     multimodal_hard_max_visual_evidence: int = Field(default=4, ge=1, le=4)

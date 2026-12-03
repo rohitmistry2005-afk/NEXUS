@@ -169,15 +169,19 @@ class GeminiGenerationProvider(GenerationProvider):
         content_items: list[Any] = ["\n\n".join(parts)]
         preprocessor = ImagePreprocessor(self._settings)
         max_bytes = self._settings.multimodal_external_max_payload_bytes
+        max_per_image = self._settings.multimodal_external_max_image_bytes
         total_sent = 0
         for ve in request.visual_evidences:
             if not ve.derivative_storage_reference:
                 continue
-            deriv_path = preprocessor.resolve_managed_artifact(ve.derivative_storage_reference)
-            if not deriv_path.is_file():
+            try:
+                deriv_path = preprocessor.verify_managed_derivative(
+                    ve.derivative_storage_reference
+                )
+            except Exception:
                 continue
             raw_bytes = deriv_path.read_bytes()
-            if total_sent + len(raw_bytes) > max_bytes:
+            if len(raw_bytes) > max_per_image or (total_sent + len(raw_bytes) > max_bytes):
                 continue
             total_sent += len(raw_bytes)
             vloc = f"{ve.source_filename}, {ve.asset_type}"

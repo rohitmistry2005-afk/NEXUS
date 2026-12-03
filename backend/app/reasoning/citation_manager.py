@@ -101,6 +101,8 @@ class CitationManager:
                 location: dict[str, Any] = {
                     "asset_type": ev.get("asset_type"),
                     "page_number": ev.get("page_number"),
+                    "occurrence_pages": list(ev.get("occurrence_pages") or []),
+                    "occurrence_count": int(ev.get("occurrence_count") or 1),
                     "bounding_box": ev.get("bounding_box"),
                     "coordinate_space": ev.get("coordinate_space"),
                     "width": ev.get("width"),

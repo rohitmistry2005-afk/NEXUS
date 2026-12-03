@@ -775,6 +775,33 @@ class DocumentIngestionJobHandler:
         if file_ext == ".pdf":
             pdf_extractor = PdfVisualExtractor(self._settings)
             pdf_images = pdf_extractor.extract_embedded_images(file_path)
+            raster_boxes_by_page: dict[int, list[list[float]]] = {}
+            for img_item in pdf_images:
+                for occ in img_item.occurrences:
+                    if occ.bounding_box_pdf is not None:
+                        raster_boxes_by_page.setdefault(occ.page_number, []).append(
+                            occ.bounding_box_pdf
+                        )
+            remaining_visual_slots = max(
+                0, self._settings.pdf_max_visual_assets_per_source - len(pdf_images)
+            )
+            if remaining_visual_slots > 0 and self._settings.pdf_vector_diagram_extraction_enabled:
+                vector_diagrams = pdf_extractor.extract_vector_diagram_regions(
+                    file_path,
+                    existing_raster_boxes_by_page=raster_boxes_by_page,
+                    max_per_source=min(
+                        remaining_visual_slots,
+                        self._settings.pdf_vector_diagram_max_per_source,
+                    ),
+                )
+                seen_hashes = {item.image_hash for item in pdf_images}
+                for diag in vector_diagrams:
+                    if diag.image_hash not in seen_hashes:
+                        seen_hashes.add(diag.image_hash)
+                        pdf_images.append(diag)
+                        for w in diag.warnings:
+                            if w not in extraction.warnings:
+                                extraction.warnings.append(w)
 
             if extraction.ocr_pages and self._settings.ocr_enabled:
                 avail = ocr_engine.get_availability()
@@ -782,7 +809,8 @@ class DocumentIngestionJobHandler:
                     max_pages = max(1, self._settings.ocr_max_pages_per_job)
                     orig_ocr_pages = list(extraction.ocr_pages)
                     target_pages = orig_ocr_pages[:max_pages]
-                    remaining_pages = orig_ocr_pages[max_pages:]
+                    remaining_pages = list(orig_ocr_pages[max_pages:])
+                    skipped_oversized_pages: list[int] = []
 
                     ocr_units_by_page: dict[int, ExtractedContentUnit] = {}
                     with pymupdf.open(str(file_path)) as doc:
@@ -790,9 +818,21 @@ class DocumentIngestionJobHandler:
                             cancel_check()
                             if page_no < 1 or page_no > len(doc):
                                 continue
-                            page_img, page_size_pt = pdf_extractor.render_page_rgb(
-                                doc[page_no - 1]
-                            )
+                            render_meta: dict[str, Any] = {}
+                            try:
+                                page_img, page_size_pt = pdf_extractor.render_page_rgb(
+                                    doc[page_no - 1], metadata_out=render_meta
+                                )
+                            except Exception as exc:
+                                skipped_oversized_pages.append(page_no)
+                                msg = f"Page {page_no}: OCR render skipped ({exc})."
+                                if msg not in extraction.warnings:
+                                    extraction.warnings.append(msg)
+                                continue
+                            if render_meta.get("warning"):
+                                rwarn = f"Page {page_no}: {render_meta['warning']}"
+                                if rwarn not in extraction.warnings:
+                                    extraction.warnings.append(rwarn)
                             try:
                                 ocr_out = ocr_engine.extract(
                                     page_img,
@@ -857,14 +897,16 @@ class DocumentIngestionJobHandler:
                             rec.pop("unit_ref", None)
                             rec["unit_sequence_index"] = None
 
-                    extraction.ocr_pages = remaining_pages
-                    extraction.ocr_required = bool(remaining_pages)
-                    if remaining_pages:
+                    extraction.ocr_pages = sorted(set(remaining_pages + skipped_oversized_pages))
+                    extraction.ocr_required = bool(extraction.ocr_pages)
+                    if remaining_pages or skipped_oversized_pages:
                         extraction.extraction_completeness = "PARTIAL"
-                        extraction.warnings.append(
-                            f"Bounded OCR processed {len(target_pages)} page(s); "
-                            f"{len(remaining_pages)} scanned page(s) remain for explicit OCR."
-                        )
+                        if remaining_pages:
+                            processed_cnt = len(target_pages) - len(skipped_oversized_pages)
+                            extraction.warnings.append(
+                                f"Bounded OCR processed {processed_cnt} page(s); "
+                                f"{len(remaining_pages)} scanned page(s) remain for explicit OCR."
+                            )
                     else:
                         extraction.extraction_completeness = "COMPLETE"
                 else:

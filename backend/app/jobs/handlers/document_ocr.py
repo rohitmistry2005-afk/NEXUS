@@ -260,10 +260,21 @@ class DocumentOcrJobHandler:
                 ocr_pages_remaining = candidate_pages[max_pages:]
 
                 ocr_page_units: list[ExtractedContentUnit] = []
+                skipped_render_pages: list[int] = []
                 with pymupdf.open(str(file_path)) as doc:
                     for page_no in target_pages:
                         ctx.heartbeat()
-                        page_img, page_size_pt = pdf_extractor.render_page_rgb(doc[page_no - 1])
+                        render_meta: dict[str, Any] = {}
+                        try:
+                            page_img, page_size_pt = pdf_extractor.render_page_rgb(
+                                doc[page_no - 1], metadata_out=render_meta
+                            )
+                        except Exception as exc:
+                            skipped_render_pages.append(page_no)
+                            warnings.append(f"Page {page_no}: OCR render skipped ({exc}).")
+                            continue
+                        if render_meta.get("warning"):
+                            warnings.append(f"Page {page_no}: {render_meta['warning']}")
                         try:
                             ocr_out = ocr_engine.extract(
                                 page_img,
@@ -314,9 +325,11 @@ class DocumentOcrJobHandler:
                     uref = rec.pop("unit_ref", None)
                     rec["unit_sequence_index"] = uref.sequence_index if uref is not None else None
 
+                ocr_pages_remaining = sorted(set(ocr_pages_remaining + skipped_render_pages))
                 if ocr_pages_remaining:
+                    processed_cnt = len(target_pages) - len(skipped_render_pages)
                     warnings.append(
-                        f"Bounded OCR processed {len(target_pages)} page(s); "
+                        f"Bounded OCR processed {processed_cnt} page(s); "
                         f"{len(ocr_pages_remaining)} page(s) remain."
                     )
             else:

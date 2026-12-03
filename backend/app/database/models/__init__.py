@@ -16,7 +16,11 @@ from backend.app.database.models.lifecycle_event import LifecycleEvent
 from backend.app.database.models.message import Message
 from backend.app.database.models.ocr_result import OCRResult
 from backend.app.database.models.source import Source
-from backend.app.database.models.visual_asset import VisualAsset, VisualVectorReference
+from backend.app.database.models.visual_asset import (
+    VisualAsset,
+    VisualAssetOccurrence,
+    VisualVectorReference,
+)
 
 __all__ = [
     "KnowledgeBase",
@@ -35,6 +39,7 @@ __all__ = [
     "GenerationRun",
     "GenerationEvidence",
     "VisualAsset",
+    "VisualAssetOccurrence",
     "VisualVectorReference",
     "OCRResult",
 ]

@@ -10,6 +10,7 @@ from typing import Any
 class VisualAssetType(StrEnum):
     STANDALONE_IMAGE = "STANDALONE_IMAGE"
     PDF_EMBEDDED_IMAGE = "PDF_EMBEDDED_IMAGE"
+    PDF_VECTOR_DIAGRAM = "PDF_VECTOR_DIAGRAM"
     PDF_PAGE_RENDER = "PDF_PAGE_RENDER"
 
 
@@ -34,6 +35,7 @@ class CoordinateSpace(StrEnum):
 class ExtractionMethod(StrEnum):
     STANDALONE_UPLOAD = "STANDALONE_UPLOAD"
     PYMUPDF_EMBEDDED = "PYMUPDF_EMBEDDED"
+    PYMUPDF_VECTOR_REGION = "PYMUPDF_VECTOR_REGION"
     PYMUPDF_PAGE_RENDER = "PYMUPDF_PAGE_RENDER"
 
 
@@ -54,7 +56,7 @@ class ValidatedImageInfo:
 
 @dataclass(frozen=True)
 class ProcessedImageBundle:
-    """Managed derivative + thumbnail paths, hashes, and safe dimensions."""
+    """Managed derivative + thumbnail paths, hashes, byte sizes, and safe dimensions."""
 
     derivative_rel_path: str
     thumbnail_rel_path: str
@@ -67,6 +69,10 @@ class ProcessedImageBundle:
     thumbnail_width: int
     thumbnail_height: int
     exif_orientation_corrected: bool
+    derivative_sha256: str = ""
+    derivative_byte_size: int = 0
+    thumbnail_sha256: str = ""
+    thumbnail_byte_size: int = 0
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,18 @@ class OcrOutput:
 
 
 @dataclass(frozen=True)
+class ExtractedPdfOccurrence:
+    """Page/location occurrence of a deduplicated visual asset inside a PDF."""
+
+    page_number: int
+    occurrence_index: int
+    bounding_box_pdf: list[float] | None
+    coordinate_space: str
+    extraction_method: str
+    nearby_text: str = ""
+
+
+@dataclass(frozen=True)
 class ExtractedPdfImage:
     """In-memory verified raster image or page region extracted from a PDF page."""
 
@@ -114,3 +132,5 @@ class ExtractedPdfImage:
     coordinate_space: str
     image_hash: str
     nearby_text: str = ""
+    occurrences: tuple[ExtractedPdfOccurrence, ...] = ()
+    warnings: tuple[str, ...] = ()

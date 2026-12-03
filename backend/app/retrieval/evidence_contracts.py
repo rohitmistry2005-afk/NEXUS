@@ -104,6 +104,10 @@ class RetrievedVisualEvidence:
     ocr_text_preview: str | None = None
     ocr_mean_confidence: float | None = None
     nearby_text: str | None = None
+    occurrence_pages: list[int] = field(default_factory=list)
+    occurrence_count: int = 1
+    derivative_sha256: str | None = None
+    derivative_byte_size: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -120,6 +124,8 @@ class RetrievedVisualEvidence:
             "image_hash": self.image_hash,
             "derivative_storage_reference": self.derivative_storage_reference,
             "thumbnail_storage_reference": self.thumbnail_storage_reference,
+            "derivative_sha256": self.derivative_sha256,
+            "derivative_byte_size": self.derivative_byte_size,
             "content_generation": self.content_generation,
             "visual_index_generation": self.visual_index_generation,
             "model_version": self.model_version,
@@ -131,4 +137,6 @@ class RetrievedVisualEvidence:
             "ocr_text_preview": self.ocr_text_preview,
             "ocr_mean_confidence": self.ocr_mean_confidence,
             "nearby_text": self.nearby_text,
+            "occurrence_pages": list(self.occurrence_pages),
+            "occurrence_count": self.occurrence_count,
         }

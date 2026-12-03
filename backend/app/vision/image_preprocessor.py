@@ -130,6 +130,9 @@ class ImagePreprocessor:
         deriv_img.save(deriv_abs, format="PNG", optimize=True)
         thumb_img.save(thumb_abs, format="PNG", optimize=True)
 
+        deriv_bytes = deriv_abs.read_bytes()
+        thumb_bytes = thumb_abs.read_bytes()
+
         return ProcessedImageBundle(
             derivative_rel_path=deriv_rel,
             thumbnail_rel_path=thumb_rel,
@@ -142,6 +145,10 @@ class ImagePreprocessor:
             thumbnail_width=thumb_img.size[0],
             thumbnail_height=thumb_img.size[1],
             exif_orientation_corrected=had_orientation,
+            derivative_sha256=hashlib.sha256(deriv_bytes).hexdigest(),
+            derivative_byte_size=len(deriv_bytes),
+            thumbnail_sha256=hashlib.sha256(thumb_bytes).hexdigest(),
+            thumbnail_byte_size=len(thumb_bytes),
         )
 
     def resolve_managed_artifact(self, rel_path: str) -> Path:
@@ -152,4 +159,47 @@ class ImagePreprocessor:
         candidate = (root / sub).resolve()
         if not candidate.is_relative_to(root):
             raise ImageValidationError("Visual asset path escaped managed processed directory.")
+        return candidate
+
+    def verify_managed_derivative(
+        self,
+        rel_path: str | None,
+        *,
+        expected_sha256: str | None = None,
+        expected_byte_size: int | None = None,
+    ) -> Path:
+        """Verify ownership, absence of symlinks, PNG signature, size, and SHA-256 hash."""
+        from backend.app.core.security import is_symlink_or_reparse_point
+
+        if not rel_path or not isinstance(rel_path, str):
+            raise ImageValidationError("Visual asset is missing a managed derivative reference.")
+        candidate = self.resolve_managed_artifact(rel_path)
+        visual_root = (self._settings.resolved_processed_dir / "visual").resolve()
+        if not candidate.is_relative_to(visual_root):
+            raise ImageValidationError("Visual derivative path is outside managed visual root.")
+
+        # Reject symlinks/reparse points along relative components
+        cur = self._settings.resolved_processed_dir.resolve()
+        for part in candidate.relative_to(cur).parts:
+            cur = cur / part
+            if is_symlink_or_reparse_point(cur):
+                raise ImageValidationError("Managed visual derivative contains symlink/reparse.")
+
+        if not candidate.is_file():
+            raise ImageValidationError("Managed visual derivative file is missing.")
+        raw = candidate.read_bytes()
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ImageValidationError("Managed visual derivative is not a valid PNG artifact.")
+        if expected_byte_size is not None and len(raw) != int(expected_byte_size):
+            raise ImageValidationError(
+                "Managed visual derivative size mismatch detected.",
+                details={"expected": int(expected_byte_size), "actual": len(raw)},
+            )
+        if expected_sha256:
+            actual_sha = hashlib.sha256(raw).hexdigest()
+            if actual_sha != expected_sha256:
+                raise ImageValidationError(
+                    "Managed visual derivative SHA-256 integrity verification failed.",
+                    details={"expected": expected_sha256, "actual": actual_sha},
+                )
         return candidate

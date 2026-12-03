@@ -603,6 +603,19 @@ class GenerationManager:
                     return (
                         f"Published visual ref for '{ev.get('source_filename')}' disappeared."
                     )
+                try:
+                    from backend.app.vision.image_preprocessor import ImagePreprocessor
+
+                    ImagePreprocessor(self._settings).verify_managed_derivative(
+                        asset.derivative_storage_reference,
+                        expected_sha256=getattr(asset, "derivative_sha256", None),
+                        expected_byte_size=getattr(asset, "derivative_byte_size", None),
+                    )
+                except Exception as exc:
+                    return (
+                        f"Visual derivative check failed for '{ev.get('source_filename')}': "
+                        f"{exc}"
+                    )
                 continue
 
             chk = session.get(Chunk, str(ev["chunk_id"]))

@@ -50,7 +50,7 @@ class VisualAssetManager:
             source_id=source_id,
             asset_id=asset_id,
         )
-        return self._visual_repo.create(
+        asset = self._visual_repo.create(
             session,
             id=asset_id,
             knowledge_base_id=knowledge_base_id,
@@ -59,7 +59,11 @@ class VisualAssetManager:
             asset_type="STANDALONE_IMAGE",
             original_storage_reference=original_rel_path,
             derivative_storage_reference=bundle.derivative_rel_path,
+            derivative_sha256=bundle.derivative_sha256,
+            derivative_byte_size=bundle.derivative_byte_size,
             thumbnail_storage_reference=bundle.thumbnail_rel_path,
+            thumbnail_sha256=bundle.thumbnail_sha256,
+            thumbnail_byte_size=bundle.thumbnail_byte_size,
             image_hash=bundle.image_hash,
             perceptual_hash=bundle.perceptual_hash,
             width=bundle.width,
@@ -76,8 +80,31 @@ class VisualAssetManager:
                 "thumbnail_width": bundle.thumbnail_width,
                 "thumbnail_height": bundle.thumbnail_height,
                 "exif_orientation_corrected": bundle.exif_orientation_corrected,
+                "occurrence_pages": [],
+                "occurrence_count": 1,
             },
         )
+        occ_id = str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"nexus:visual_occ:{asset.id}:standalone:0",
+            )
+        )
+        self._visual_repo.create_occurrence(
+            session,
+            id=occ_id,
+            visual_asset_id=asset.id,
+            knowledge_base_id=knowledge_base_id,
+            source_id=source_id,
+            content_generation=content_generation,
+            page_number=None,
+            occurrence_index=0,
+            bounding_box_json=[0.0, 0.0, float(bundle.width), float(bundle.height)],
+            coordinate_space="IMAGE_PIXELS",
+            nearby_text=None,
+            extraction_method="STANDALONE_UPLOAD",
+        )
+        return asset
 
     def create_pdf_visual_assets(
         self,
@@ -102,6 +129,10 @@ class VisualAssetManager:
                 source_id=source_id,
                 asset_id=asset_id,
             )
+            occs = list(item.occurrences)
+            occ_pages = sorted({o.page_number for o in occs if o.page_number is not None})
+            if not occ_pages and item.page_number is not None:
+                occ_pages = [item.page_number]
             asset = self._visual_repo.create(
                 session,
                 id=asset_id,
@@ -111,7 +142,12 @@ class VisualAssetManager:
                 asset_type=item.asset_type,
                 original_storage_reference=None,
                 derivative_storage_reference=bundle.derivative_rel_path,
+                derivative_sha256=bundle.derivative_sha256,
+                derivative_byte_size=bundle.derivative_byte_size,
                 thumbnail_storage_reference=bundle.thumbnail_rel_path,
+                thumbnail_sha256=bundle.thumbnail_sha256,
+                thumbnail_byte_size=bundle.thumbnail_byte_size,
+                render_warnings_json=list(item.warnings) if item.warnings else None,
                 image_hash=bundle.image_hash,
                 perceptual_hash=bundle.perceptual_hash,
                 width=bundle.width,
@@ -128,8 +164,53 @@ class VisualAssetManager:
                     "derivative_height": bundle.derivative_height,
                     "thumbnail_width": bundle.thumbnail_width,
                     "thumbnail_height": bundle.thumbnail_height,
+                    "occurrence_pages": occ_pages,
+                    "occurrence_count": max(1, len(occs)),
                 },
             )
+            if occs:
+                for occ in occs:
+                    occ_id = str(
+                        uuid.uuid5(
+                            uuid.NAMESPACE_URL,
+                            f"nexus:visual_occ:{asset_id}:p{occ.page_number}:i{occ.occurrence_index}",
+                        )
+                    )
+                    self._visual_repo.create_occurrence(
+                        session,
+                        id=occ_id,
+                        visual_asset_id=asset.id,
+                        knowledge_base_id=knowledge_base_id,
+                        source_id=source_id,
+                        content_generation=content_generation,
+                        page_number=occ.page_number,
+                        occurrence_index=occ.occurrence_index,
+                        bounding_box_json=occ.bounding_box_pdf,
+                        coordinate_space=occ.coordinate_space,
+                        nearby_text=occ.nearby_text[:1024] if occ.nearby_text else None,
+                        extraction_method=occ.extraction_method,
+                    )
+            else:
+                occ_id = str(
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"nexus:visual_occ:{asset_id}:p{item.page_number}:i0",
+                    )
+                )
+                self._visual_repo.create_occurrence(
+                    session,
+                    id=occ_id,
+                    visual_asset_id=asset.id,
+                    knowledge_base_id=knowledge_base_id,
+                    source_id=source_id,
+                    content_generation=content_generation,
+                    page_number=item.page_number,
+                    occurrence_index=0,
+                    bounding_box_json=item.bounding_box_pdf,
+                    coordinate_space=item.coordinate_space,
+                    nearby_text=item.nearby_text[:1024] if item.nearby_text else None,
+                    extraction_method=item.extraction_method,
+                )
             created.append(asset)
         return created
 

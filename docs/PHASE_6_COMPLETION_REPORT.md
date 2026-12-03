@@ -41,3 +41,4 @@ Executed command: `.\.venv\Scripts\python.exe scripts/verify_multimodal_rag.py -
   - `timings`: `retrieval_ms = 11517.51`, `generation_ms = 5817.13`, `total_ms = 17444.94`
   - **Observed Answer Excerpt**: Identified the red circle, green rectangular connector, blue square, yellow triangle, and `"TOPOLOGY V6"` bottom label with `[V1]` citation.
 - **Default Configuration Safety**: `.env` remains unchanged (`NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION=false`).
+

@@ -176,13 +176,16 @@ class VisualEmbeddingJobHandler:
                 ctx.heartbeat()
                 if not asset.derivative_storage_reference:
                     continue
-                deriv_path = preprocessor.resolve_managed_artifact(
-                    asset.derivative_storage_reference
-                )
-                if not deriv_path.is_file():
-                    raise EmbeddingGenerationError(
-                        f"Derived visual image missing for asset '{asset.id}'."
+                try:
+                    deriv_path = preprocessor.verify_managed_derivative(
+                        asset.derivative_storage_reference,
+                        expected_sha256=getattr(asset, "derivative_sha256", None),
+                        expected_byte_size=getattr(asset, "derivative_byte_size", None),
                     )
+                except Exception as exc:
+                    raise EmbeddingGenerationError(
+                        f"Derived visual image failed verification for asset '{asset.id}': {exc}"
+                    ) from exc
                 with Image.open(deriv_path) as im:
                     loaded_images.append(im.convert("RGB"))
                 valid_assets.append(asset)

@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
 from backend.app.core.config import Settings
-from backend.app.core.exceptions import ContextBudgetExceededError
+from backend.app.core.exceptions import ContextBudgetExceededError, ImageValidationError
 from backend.app.providers.contracts import PromptEvidence, PromptVisualEvidence
+from backend.app.vision.image_preprocessor import ImagePreprocessor
 
 _TOKEN_ESTIMATION_METHOD = "char_div_4_approx"
+_MULTIMODAL_TOKEN_ESTIMATION_METHOD = "char_div_4_plus_visual_tiles"
 _SCHEMA_OVERHEAD_TOKENS = 96
 _EVIDENCE_METADATA_TOKENS = 24
-_VISUAL_ITEM_TOKEN_ESTIMATE = 180
+_VISUAL_BASE_TOKENS = 85
+_VISUAL_TILE_TOKENS = 220
 _TURN_OVERHEAD_TOKENS = 8
 
 
@@ -135,29 +139,51 @@ class ContextBuilder:
         max_visual_items = self._settings.multimodal_max_visual_evidence
         max_payload_bytes = self._settings.multimodal_external_max_payload_bytes
         max_per_image_bytes = self._settings.multimodal_external_max_image_bytes
+        preprocessor = ImagePreprocessor(self._settings)
         next_v_idx = 1
 
         for vitem in visual_cands[:max_visual_items]:
-            ocr_prev = (vitem.get("ocr_text_preview") or "").strip()
-            v_tokens = _VISUAL_ITEM_TOKEN_ESTIMATE + self._approx_tokens(ocr_prev)
-            if used_tokens + v_tokens > budget:
+            deriv_rel = str(vitem.get("derivative_storage_reference") or "")
+            try:
+                deriv_path = preprocessor.verify_managed_derivative(
+                    deriv_rel,
+                    expected_sha256=vitem.get("derivative_sha256"),
+                    expected_byte_size=vitem.get("derivative_byte_size"),
+                )
+            except ImageValidationError as exc:
                 warnings.append(
-                    f"Skipped visual evidence '{vitem.get('source_filename')}' due to token budget."
+                    f"Excluded visual evidence '{vitem.get('source_filename')}' "
+                    f"({exc.message})."
                 )
                 continue
-            deriv_rel = str(vitem.get("derivative_storage_reference") or "")
-            deriv_size = 0
-            if deriv_rel:
-                rel_clean = deriv_rel.removeprefix("processed/")
-                deriv_path = (self._settings.resolved_processed_dir / rel_clean).resolve()
-                if deriv_path.is_file():
-                    deriv_size = deriv_path.stat().st_size
+            deriv_size = deriv_path.stat().st_size
             if deriv_size > max_per_image_bytes or (
                 visual_payload_bytes + deriv_size > max_payload_bytes
             ):
                 warnings.append(
                     f"Excluded oversized visual derivative '{vitem.get('source_filename')}' "
                     f"({deriv_size} bytes) to stay within visual payload ceiling."
+                )
+                continue
+
+            # Scale image token estimate cleanly by derived bounded dimensions (<=768 px)
+            raw_w = max(1, int(vitem.get("width") or 512))
+            raw_h = max(1, int(vitem.get("height") or 512))
+            max_side = self._settings.visual_derivative_max_side
+            scale = min(1.0, max_side / float(max(raw_w, raw_h)))
+            dw = max(1, int(round(raw_w * scale)))
+            dh = max(1, int(round(raw_h * scale)))
+            tiles = max(1, math.ceil(dw / 512.0)) * max(1, math.ceil(dh / 512.0))
+            ocr_prev = (vitem.get("ocr_text_preview") or "").strip()
+            v_tokens = (
+                _VISUAL_BASE_TOKENS
+                + (tiles * _VISUAL_TILE_TOKENS)
+                + _EVIDENCE_METADATA_TOKENS
+                + self._approx_tokens(ocr_prev)
+            )
+            if used_tokens + v_tokens > budget:
+                warnings.append(
+                    f"Skipped visual evidence '{vitem.get('source_filename')}' due to token budget."
                 )
                 continue
 
@@ -172,8 +198,8 @@ class ContextBuilder:
                 source_filename=str(vitem["source_filename"]),
                 asset_type=str(vitem.get("asset_type") or "STANDALONE_IMAGE"),
                 media_type="image/png",
-                width=int(vitem.get("width") or 0),
-                height=int(vitem.get("height") or 0),
+                width=raw_w,
+                height=raw_h,
                 content_generation=int(vitem["content_generation"]),
                 visual_index_generation=int(vitem["visual_index_generation"]),
                 image_hash=str(vitem.get("image_hash") or ""),
@@ -189,6 +215,12 @@ class ContextBuilder:
             prompt_visual_evidences.append(pve)
             visual_evidence_map[vid] = vitem
 
+        token_method = (
+            _MULTIMODAL_TOKEN_ESTIMATION_METHOD
+            if prompt_visual_evidences
+            else _TOKEN_ESTIMATION_METHOD
+        )
+
         if (selected_candidates or visual_cands) and not (
             prompt_evidences or prompt_visual_evidences
         ):
@@ -200,7 +232,7 @@ class ContextBuilder:
                     "budget_tokens": budget,
                     "max_context_chars": max_chars,
                     "estimated_base_tokens": reserved_base,
-                    "token_estimation_method": _TOKEN_ESTIMATION_METHOD,
+                    "token_estimation_method": token_method,
                 },
             )
 
@@ -226,7 +258,7 @@ class ContextBuilder:
             conversation_history=selected_turns,
             estimated_input_tokens=used_tokens,
             total_context_chars=used_chars,
-            token_estimation_method=_TOKEN_ESTIMATION_METHOD,
+            token_estimation_method=token_method,
             warnings=list(dict.fromkeys(warnings)),
             visual_evidences=prompt_visual_evidences,
             visual_evidence_map=visual_evidence_map,

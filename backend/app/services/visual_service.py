@@ -6,7 +6,12 @@ from pathlib import Path
 from typing import Any
 
 from backend.app.core.config import Settings
-from backend.app.core.exceptions import EntityNotFoundError, VisualAssetNotFoundError
+from backend.app.core.exceptions import (
+    EntityNotFoundError,
+    ImageValidationError,
+    SourceIntegrityError,
+    VisualAssetNotFoundError,
+)
 from backend.app.database.repositories.ocr_repository import OCRResultRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.repositories.visual_repository import VisualAssetRepository
@@ -25,7 +30,9 @@ class VisualService:
         self._ocr_repo = OCRResultRepository()
         self._preprocessor = ImagePreprocessor(settings)
 
-    def _serialize_asset(self, asset: Any, ocr_row: Any | None) -> dict[str, Any]:
+    def _serialize_asset(
+        self, asset: Any, ocr_row: Any | None, occurrences: list[Any] | None = None
+    ) -> dict[str, Any]:
         ocr_dict = None
         if ocr_row is not None:
             ocr_dict = {
@@ -48,6 +55,20 @@ class VisualService:
                 "status": ocr_row.status,
                 "created_at": ocr_row.created_at,
             }
+        occ_items = [
+            {
+                "id": o.id,
+                "visual_asset_id": o.visual_asset_id,
+                "page_number": o.page_number,
+                "occurrence_index": o.occurrence_index,
+                "bounding_box": o.bounding_box_json,
+                "coordinate_space": o.coordinate_space,
+                "extraction_method": o.extraction_method,
+                "nearby_text": o.nearby_text,
+                "created_at": o.created_at,
+            }
+            for o in (occurrences or [])
+        ]
         return {
             "id": asset.id,
             "knowledge_base_id": asset.knowledge_base_id,
@@ -66,8 +87,11 @@ class VisualService:
             "processing_status": asset.processing_status,
             "derivative_storage_reference": asset.derivative_storage_reference,
             "thumbnail_storage_reference": asset.thumbnail_storage_reference,
+            "derivative_sha256": getattr(asset, "derivative_sha256", None),
+            "derivative_byte_size": getattr(asset, "derivative_byte_size", None),
             "metadata": asset.metadata_json or {},
             "ocr_result": ocr_dict,
+            "occurrences": occ_items,
             "created_at": asset.created_at,
         }
 
@@ -96,7 +120,10 @@ class VisualService:
             items = []
             for a in assets:
                 ocr_row = self._ocr_repo.get_for_visual_asset(session, visual_asset_id=a.id)
-                items.append(self._serialize_asset(a, ocr_row))
+                occs = self._visual_repo.list_occurrences_for_asset(
+                    session, visual_asset_id=a.id
+                )
+                items.append(self._serialize_asset(a, ocr_row, occs))
             return items, total
 
     def get_asset(self, asset_id: str) -> dict[str, Any]:
@@ -108,7 +135,10 @@ class VisualService:
                     details={"visual_asset_id": asset_id},
                 )
             ocr_row = self._ocr_repo.get_for_visual_asset(session, visual_asset_id=asset.id)
-            return self._serialize_asset(asset, ocr_row)
+            occs = self._visual_repo.list_occurrences_for_asset(
+                session, visual_asset_id=asset.id
+            )
+            return self._serialize_asset(asset, ocr_row, occs)
 
     def resolve_derivative_file(self, asset_id: str, *, thumbnail: bool = False) -> Path:
         with self._db.session_scope() as session:
@@ -118,15 +148,35 @@ class VisualService:
                     f"VisualAsset '{asset_id}' not found or inactive.",
                     details={"visual_asset_id": asset_id},
                 )
+            use_thumb = bool(thumbnail and asset.thumbnail_storage_reference)
             rel = (
                 asset.thumbnail_storage_reference
-                if thumbnail and asset.thumbnail_storage_reference
+                if use_thumb
                 else asset.derivative_storage_reference
             )
-        path = self._preprocessor.resolve_managed_artifact(rel)
-        if not path.is_file():
-            raise VisualAssetNotFoundError(
-                f"Managed image artifact missing for visual asset '{asset_id}'.",
-                details={"visual_asset_id": asset_id},
+            expected_sha = (
+                getattr(asset, "thumbnail_sha256", None)
+                if use_thumb
+                else getattr(asset, "derivative_sha256", None)
             )
-        return path
+            expected_size = (
+                getattr(asset, "thumbnail_byte_size", None)
+                if use_thumb
+                else getattr(asset, "derivative_byte_size", None)
+            )
+        try:
+            return self._preprocessor.verify_managed_derivative(
+                rel,
+                expected_sha256=expected_sha,
+                expected_byte_size=expected_size,
+            )
+        except ImageValidationError as exc:
+            if "missing" in exc.message.lower():
+                raise VisualAssetNotFoundError(
+                    f"Managed image artifact missing for visual asset '{asset_id}'.",
+                    details={"visual_asset_id": asset_id},
+                ) from exc
+            raise SourceIntegrityError(
+                f"Managed image integrity verification failed for '{asset_id}': {exc.message}",
+                details={"visual_asset_id": asset_id, **exc.details},
+            ) from exc
