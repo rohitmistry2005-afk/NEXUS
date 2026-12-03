@@ -80,6 +80,9 @@ class AudioAssetManager:
             if transcription is not None
             else metadata.duration_ms
         )
+        tl_meta = dict(metadata.timeline_metadata or {})
+        streams_map = tl_meta.get("streams") or {}
+        st_info = streams_map.get(str(metadata.stream_index)) or {}
         asset = self._repo.create_asset(
             session,
             id=asset_id,
@@ -96,10 +99,18 @@ class AudioAssetManager:
             source_bitrate=metadata.bitrate,
             media_type=metadata.media_type,
             processing_status=asset_status,
+            stream_start_ms=int(st_info.get("start_time_ms") or 0),
+            container_origin_ms=int(tl_meta.get("container_origin_ms") or 0),
+            timing_provenance=(
+                transcription.timing_provenance
+                if transcription is not None
+                else str(st_info.get("timing_provenance") or "pts_derived")
+            ),
             metadata_json={
                 "duration_source": metadata.duration_source,
                 "decoder_backend": metadata.decoder_backend,
                 "warnings": list(metadata.warnings),
+                "timeline": tl_meta,
             },
         )
 
@@ -128,6 +139,19 @@ class AudioAssetManager:
             transcription_config_hash=transcription.transcription_config_hash,
             segment_count=len(transcription.segments),
             processed_duration_ms=transcription.processed_duration_ms,
+            declared_duration_ms=transcription.declared_duration_ms,
+            decoded_duration_ms=transcription.decoded_duration_ms,
+            decoded_sample_count=transcription.decoded_sample_count,
+            corrupted_packet_count=transcription.corrupted_packet_count,
+            estimated_lost_ms=transcription.estimated_lost_ms,
+            silence_window_count=transcription.silence_window_count,
+            coverage_metadata_json={
+                "expected_window_count": transcription.expected_window_count,
+                "completed_window_count": transcription.completed_window_count,
+                "timing_provenance": transcription.timing_provenance,
+                "missing_ranges": transcription.missing_ranges,
+                "timeline_discontinuities": transcription.timeline_discontinuities,
+            },
             processing_completeness=transcription.processing_completeness,
             processing_duration_ms=transcription.processing_duration_ms,
             transcript_hash=transcription.transcript_hash,
@@ -158,6 +182,9 @@ class AudioAssetManager:
                     "original_text": seg.original_text,
                     "normalized_text": seg.normalized_text,
                     "language": seg.language,
+                    "timing_provenance": str(
+                        seg.timing_metadata.get("timing_provenance", "whisper_segment_timestamps")
+                    ),
                     "timing_metadata_json": seg.timing_metadata,
                     "confidence_metadata_json": seg.confidence_metadata,
                     "warnings_json": seg.warnings or None,

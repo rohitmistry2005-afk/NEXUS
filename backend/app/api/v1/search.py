@@ -133,6 +133,7 @@ def search_audio_transcripts(
         language=payload.language,
         start_ms_gte=payload.start_ms_gte,
         end_ms_lte=payload.end_ms_lte,
+        temporal_filter_mode=payload.temporal_filter_mode,
         min_score=payload.min_score,
         require_kb_scope=payload.require_kb_scope,
     )

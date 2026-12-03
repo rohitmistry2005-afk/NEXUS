@@ -70,6 +70,11 @@ class AudioPreprocessor:
             rms_amplitude=round(rms, 6),
             peak_amplitude=round(peak, 6),
             overlap_prefix_ms=window.overlap_prefix_ms,
+            timing_provenance=window.timing_provenance,
+            corrupt_packets_in_window=window.corrupt_packets_in_window,
+            estimated_lost_ms=window.estimated_lost_ms,
+            gaps=list(window.gaps),
+            discontinuities=list(window.discontinuities),
         )
         return PreprocessedWindow(
             window=norm_win,
@@ -84,3 +89,77 @@ class AudioPreprocessor:
                 "clipping_guard": "[-1.0, 1.0]",
             },
         )
+
+    def segment_active_regions(
+        self,
+        window: DecodedAudioWindow,
+        *,
+        frame_ms: int = 100,
+        min_silence_ms: int = 800,
+        pad_ms: int = 200,
+        rms_threshold: float = 8e-4,
+    ) -> list[tuple[int, int, np.ndarray]]:
+        """Split a 30s window across long silence gaps while preserving exact ms offsets."""
+        samples = window.samples
+        sr = max(1, int(window.sample_rate))
+        if len(samples) == 0:
+            return []
+
+        frame_samples = max(160, int(round((frame_ms / 1000.0) * sr)))
+        n_frames = (len(samples) + frame_samples - 1) // frame_samples
+        active = np.zeros(n_frames, dtype=bool)
+        for fi in range(n_frames):
+            seg = samples[fi * frame_samples : (fi + 1) * frame_samples]
+            if len(seg) == 0:
+                continue
+            f_rms = float(np.sqrt(np.mean(np.square(seg, dtype=np.float64))))
+            f_peak = float(np.max(np.abs(seg)))
+            if f_rms >= rms_threshold or f_peak >= (rms_threshold * 4.0):
+                active[fi] = True
+
+        if not np.any(active):
+            return []
+
+        # Collect raw active frame runs
+        runs: list[list[int]] = []
+        idx = 0
+        while idx < n_frames:
+            if not active[idx]:
+                idx += 1
+                continue
+            end_idx = idx
+            while end_idx < n_frames and active[end_idx]:
+                end_idx += 1
+            runs.append([idx, end_idx])
+            idx = end_idx
+
+        # Merge short silences (< min_silence_ms) between runs
+        min_sil_frames = max(1, int(round(min_silence_ms / float(frame_ms))))
+        merged: list[list[int]] = []
+        for r_s, r_e in runs:
+            if merged and (r_s - merged[-1][1]) < min_sil_frames:
+                merged[-1][1] = r_e
+            else:
+                merged.append([r_s, r_e])
+
+        # Pad margins cleanly without changing underlying waveform samples
+        pad_frames = max(0, int(round(pad_ms / float(frame_ms))))
+        padded: list[list[int]] = []
+        for r_s, r_e in merged:
+            ps = max(0, r_s - pad_frames)
+            pe = min(n_frames, r_e + pad_frames)
+            if padded and ps <= padded[-1][1]:
+                padded[-1][1] = max(padded[-1][1], pe)
+            else:
+                padded.append([ps, pe])
+
+        regions: list[tuple[int, int, np.ndarray]] = []
+        for ps, pe in padded:
+            s_idx = min(len(samples), ps * frame_samples)
+            e_idx = min(len(samples), pe * frame_samples)
+            if e_idx <= s_idx:
+                continue
+            off_ms = int(round((s_idx / float(sr)) * 1000.0))
+            end_off_ms = max(off_ms + 1, int(round((e_idx / float(sr)) * 1000.0)))
+            regions.append((off_ms, end_off_ms, samples[s_idx:e_idx]))
+        return regions

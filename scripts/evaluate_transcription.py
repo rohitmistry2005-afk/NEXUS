@@ -273,11 +273,40 @@ def main() -> None:
         ns_hw = _normalize_words(ns_hyp)
         ns_wer = _levenshtein(ns_rw, ns_hw) / max(1, len(ns_rw))
 
+        # 6. Phase 8.1: Low-volume (-16 dB) speech normalization robustness check
+        low_vol_wav = tmp / "low_volume.wav"
+        _write_audio_file((arr1 * 0.16).astype(np.float32), low_vol_wav, "wav", "pcm_s16le")
+        lv_meta, lv_out = mgr.run_whisper_transcription(
+            file_path=low_vol_wav, original_filename="low_volume.wav", model_manager=mm
+        )
+        lv_hyp = " ".join(s.normalized_text for s in lv_out.segments)
+        lv_hw = _normalize_words(lv_hyp)
+        lv_wer = _levenshtein(ns_rw, lv_hw) / max(1, len(ns_rw))
+
+        # 7. Phase 8.1: Non-overlap repeated speech preservation across separate spans
+        repeat_wav = tmp / "genuine_repeat.wav"
+        repeat_gap = np.zeros(16000 * 12, dtype=np.float32)
+        _write_audio_file(
+            np.concatenate((arr1, repeat_gap, arr1)),
+            repeat_wav,
+            "wav",
+            "pcm_s16le",
+        )
+        rep_meta, rep_out = mgr.run_whisper_transcription(
+            file_path=repeat_wav, original_filename="genuine_repeat.wav", model_manager=mm
+        )
+        rep_hyp = " ".join(s.normalized_text for s in rep_out.segments)
+        rep_rw = ns_rw + ns_rw
+        rep_hw = _normalize_words(rep_hyp)
+        rep_wer = _levenshtein(rep_rw, rep_hw) / max(1, len(rep_rw))
+
     print(
         json.dumps(
             {
                 "status": "EVALUATED",
                 "total_speech_clips_evaluated": len(cases),
+                "languages_evaluated": sorted({c["language"] for c in cases if c.get("language")}),
+                "non_english_status": "NOT_EVALUATED_OFFLINE_ENGLISH_SAPI_FIXTURES_ONLY",
                 "aggregate_wer": round(total_word_err / max(1, total_ref_words), 4),
                 "aggregate_cer": round(total_char_err / max(1, total_ref_chars), 4),
                 "cold_rtf": round(cold_rtf or 0.0, 4),
@@ -293,6 +322,11 @@ def main() -> None:
                 "silence_no_speech_status": sil_out.status,
                 "silence_hallucinated_segments": len(sil_out.segments),
                 "noisy_15db_wer": round(ns_wer, 4),
+                "low_volume_wer": round(lv_wer, 4),
+                "genuine_repeat_preservation": {
+                    "segments": len(rep_out.segments),
+                    "wer": round(rep_wer, 4),
+                },
                 "cases": cases,
             },
             indent=2,

@@ -24,7 +24,9 @@ from backend.app.core.logging import get_logger
 from backend.app.core.privacy import TransmissionStatus, sanitize_secret_text
 from backend.app.database.models.audio_asset import AudioAsset, AudioTranscript
 from backend.app.database.models.chunk import Chunk
+from backend.app.database.models.citation import Citation
 from backend.app.database.models.embedding_model import SourceIndexState, VectorReference
+from backend.app.database.models.generation_run import GenerationRun
 from backend.app.database.models.knowledge_base import KnowledgeBase
 from backend.app.database.models.source import Source
 from backend.app.database.models.structured_data import StructuredTable
@@ -152,7 +154,21 @@ class GenerationManager:
                 conversation_id=conv.id,
                 max_turns=self._settings.rag_max_conversation_turns,
             )
-            recent_history = [{"role": m.role, "content": m.content} for m in recent_rows]
+            recent_history = self._build_privacy_safe_history(
+                session=session,
+                conversation_id=conv.id,
+                recent_rows=recent_rows,
+                requested_provider=requested_provider,
+                allow_external_visual=bool(
+                    allow_external_generation and allow_external_visual_generation
+                ),
+                allow_external_structured=bool(
+                    allow_external_generation and allow_external_structured_generation
+                ),
+                allow_external_audio=bool(
+                    allow_external_generation and allow_external_audio_transcript_generation
+                ),
+            )
 
             user_msg = self._msg_repo.create(
                 session,
@@ -796,6 +812,84 @@ class GenerationManager:
             if vref is None:
                 return f"Published vector reference for '{ev.get('source_filename')}' disappeared."
         return None
+
+    def _build_privacy_safe_history(
+        self,
+        *,
+        session,
+        conversation_id: str,
+        recent_rows: list[Any],
+        requested_provider: str,
+        allow_external_visual: bool,
+        allow_external_structured: bool,
+        allow_external_audio: bool,
+    ) -> list[dict[str, str]]:
+        """Redact prior turns with un-consented modalities before external LLM."""
+        if not recent_rows or requested_provider == "local":
+            return [{"role": m.role, "content": m.content} for m in recent_rows]
+
+        msg_ids = [m.id for m in recent_rows]
+        runs = (
+            session.query(GenerationRun)
+            .filter(GenerationRun.conversation_id == conversation_id)
+            .filter(GenerationRun.assistant_message_id.in_(msg_ids))
+            .all()
+        )
+        run_by_msg: dict[str, GenerationRun] = {
+            r.assistant_message_id: r for r in runs if r.assistant_message_id
+        }
+        cits = (
+            session.query(Citation)
+            .filter(Citation.conversation_id == conversation_id)
+            .filter(Citation.message_id.in_(msg_ids))
+            .all()
+        )
+        mods_by_msg: dict[str, set[str]] = {}
+        for c in cits:
+            mods_by_msg.setdefault(c.message_id, set()).add((c.modality or "text").lower())
+
+        safe_turns: list[dict[str, str]] = []
+        for m in recent_rows:
+            run_for_m = run_by_msg.get(m.id)
+            mods = mods_by_msg.get(m.id, set())
+            blocked: list[str] = []
+            if not allow_external_audio and (
+                "audio_transcript" in mods
+                or (
+                    run_for_m is not None
+                    and int(getattr(run_for_m, "audio_evidence_count", 0)) > 0
+                )
+            ):
+                blocked.append("audio_transcript")
+            if not allow_external_visual and (
+                "visual" in mods
+                or (
+                    run_for_m is not None
+                    and int(getattr(run_for_m, "visual_evidence_count", 0)) > 0
+                )
+            ):
+                blocked.append("visual")
+            if not allow_external_structured and (
+                "structured" in mods
+                or (
+                    run_for_m is not None
+                    and int(getattr(run_for_m, "structured_evidence_count", 0)) > 0
+                )
+            ):
+                blocked.append("structured")
+            if blocked:
+                safe_turns.append(
+                    {
+                        "role": m.role,
+                        "content": (
+                            "[Prior assistant turn omitted because external transmission was not "
+                            f"authorized for modality: {', '.join(blocked)}.]"
+                        ),
+                    }
+                )
+            else:
+                safe_turns.append({"role": m.role, "content": m.content})
+        return safe_turns
 
     def _finalize_terminal_failure(
         self,

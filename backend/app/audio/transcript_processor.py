@@ -71,15 +71,32 @@ def reconcile_window_segments(
         s_ms = max(0, min(int(seg.start_ms), max_ms - 1))
         e_ms = max(s_ms + 1, min(int(seg.end_ms), max_ms))
 
-        # Check overlap seam against previous segment strictly from earlier window overlap
+        # Check overlap seam strictly when adjacent windows overlap in playback time
         if accepted:
             prev = accepted[-1]
-            # Only reconcile if current segment starts inside previous segment's tail overlap
-            if s_ms < prev.end_ms:
+            cur_meta = seg.timing_metadata or {}
+            prev_meta = prev.timing_metadata or {}
+            same_window = (
+                cur_meta.get("window_index") is not None
+                and cur_meta.get("window_index") == prev_meta.get("window_index")
+            )
+            cur_win_start = cur_meta.get("window_start_ms")
+            cur_overlap_ms = int(cur_meta.get("overlap_prefix_ms") or 0)
+            in_overlap_zone = (
+                s_ms < prev.end_ms
+                or (
+                    not same_window
+                    and cur_win_start is not None
+                    and cur_overlap_ms > 0
+                    and s_ms <= (int(cur_win_start) + cur_overlap_ms + 500)
+                    and (s_ms - prev.end_ms) <= 1000
+                )
+            )
+            if not same_window and in_overlap_zone:
                 prev_words = prev.normalized_text.lower().split()
                 cur_words = norm.lower().split()
-                # Exact duplicate across window seam
-                if norm.lower() == prev.normalized_text.lower():
+                # Exact duplicate only dropped across genuine overlap zone
+                if norm.lower() == prev.normalized_text.lower() and s_ms < prev.end_ms:
                     continue
                 # Conservative suffix-prefix overlap (at least 3 matching words)
                 overlap_k = 0

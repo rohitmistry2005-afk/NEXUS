@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 
@@ -100,6 +100,7 @@ class AudioSearchService:
         language: str | None = None,
         start_ms_gte: int | None = None,
         end_ms_lte: int | None = None,
+        temporal_filter_mode: Literal["overlap", "contained"] = "overlap",
         min_score: float | None = None,
         require_kb_scope: bool = False,
     ) -> dict[str, Any]:
@@ -112,8 +113,16 @@ class AudioSearchService:
         cleaned_query = (query or "").strip()
         if not cleaned_query:
             raise ValidationError("Audio search query must be a non-empty string.")
-        if start_ms_gte is not None and end_ms_lte is not None and end_ms_lte <= start_ms_gte:
-            raise ValidationError("end_ms_lte must be strictly greater than start_ms_gte.")
+        if start_ms_gte is not None and end_ms_lte is not None:
+            if end_ms_lte <= start_ms_gte:
+                raise ValidationError("end_ms_lte must be strictly greater than start_ms_gte.")
+            max_span_ms = int(self._settings.max_audio_duration_seconds * 1000)
+            if (end_ms_lte - start_ms_gte) > max_span_ms:
+                raise ValidationError(
+                    f"Requested temporal query span exceeds configured maximum ({max_span_ms} ms)."
+                )
+        if temporal_filter_mode not in ("overlap", "contained"):
+            raise ValidationError("temporal_filter_mode must be 'overlap' or 'contained'.")
 
         allowed_source_ids = self._validate_scope(
             knowledge_base_id=knowledge_base_id,
@@ -193,6 +202,7 @@ class AudioSearchService:
                 language=norm_lang,
                 start_ms_gte=start_ms_gte,
                 end_ms_lte=end_ms_lte,
+                temporal_filter_mode=temporal_filter_mode,
             )
             total_filtered += extra_filtered
             for cand in enriched:
@@ -236,6 +246,7 @@ class AudioSearchService:
         language: str | None,
         start_ms_gte: int | None,
         end_ms_lte: int | None,
+        temporal_filter_mode: Literal["overlap", "contained"] = "overlap",
     ) -> tuple[list[dict[str, Any]], int]:
         asset_ids = list({c.get("audio_asset_id") for c in candidates if c.get("audio_asset_id")})
         tr_ids = list(
@@ -298,10 +309,16 @@ class AudioSearchService:
                     if cand.get("audio_end_ms") is not None
                     else meta.get("audio_end_ms", s_ms + 1)
                 )
-                if start_ms_gte is not None and e_ms <= start_ms_gte:
-                    continue
-                if end_ms_lte is not None and s_ms >= end_ms_lte:
-                    continue
+                if temporal_filter_mode == "contained":
+                    if start_ms_gte is not None and s_ms < start_ms_gte:
+                        continue
+                    if end_ms_lte is not None and e_ms > end_ms_lte:
+                        continue
+                else:
+                    if start_ms_gte is not None and e_ms <= start_ms_gte:
+                        continue
+                    if end_ms_lte is not None and s_ms >= end_ms_lte:
+                        continue
 
                 seg_ids = list(meta.get("audio_segment_ids") or [])
                 if not seg_ids and meta.get("audio_segment_id"):

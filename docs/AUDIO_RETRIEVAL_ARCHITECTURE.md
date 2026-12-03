@@ -14,7 +14,7 @@ Audio transcript chunks are tokenized using `all-MiniLM-L6-v2` (`chunk_target_to
 1. Encodes query on CPU MiniLM (evicting Whisper if currently loaded via `ModelManager`).
 2. Queries Qdrant with `record_type="audio_transcript"`, `knowledge_base_id`, and optional `source_ids`.
 3. Hydrates candidates via `ResultHydrator` + live SQLite `AudioAsset`, `AudioTranscript`, and `AudioSegment` joins, dropping any `STALE`, `DELETING`, `FAILED`, `CANCELLED`, or superseded generation hits.
-4. Enforces optional metadata filters: `audio_asset_id`, `language`, and closed/overlapping millisecond windows (`start_ms_gte`, `end_ms_lte`).
+4. Enforces optional metadata filters: `audio_asset_id`, `language`, millisecond bounds (`start_ms_gte`, `end_ms_lte`) with `temporal_filter_mode="overlap" | "contained"`, and maximum temporal span validation (`max_audio_duration_seconds * 1000`).
 5. Returns ranked results with authoritative server `start_ms`, `end_ms`, `display_range` (`MM:SS–MM:SS`), `timing_provenance`, `processing_completeness`, and `model_revision`.
 
 ## Measured Audio Retrieval Performance (8-Query Benchmark)

@@ -109,6 +109,20 @@ class WhisperTranscriptionEngine:
         detected_langs: list[str] = []
         processed_duration_ms = 0
         had_partial_warning = False
+        completed_windows = 0
+        silence_windows = 0
+        step_s = max(
+            1,
+            int(
+                self._settings.whisper_window_seconds
+                - self._settings.whisper_overlap_seconds
+            ),
+        )
+        expected_windows = (
+            max(1, int((max(1, metadata.duration_ms) + (step_s * 1000) - 1) // (step_s * 1000)))
+            if metadata.duration_ms > 0
+            else 0
+        )
 
         config_payload = {
             "model_id": self._settings.whisper_model_id,
@@ -141,6 +155,7 @@ class WhisperTranscriptionEngine:
 
                 prep = self._preprocessor.prepare_window(dec_win, cancel_event=cancel_event)
                 win = prep.window
+                completed_windows += 1
                 processed_duration_ms = max(processed_duration_ms, win.end_ms)
 
                 if prep.replaced_non_finite > 0:
@@ -149,96 +164,119 @@ class WhisperTranscriptionEngine:
                         "non-finite PCM sample(s)."
                     )
                 if prep.is_near_silence:
-                    # Skip Whisper decoding on near-silence windows to prevent hallucinations
+                    silence_windows += 1
+                    # Track processed silence accurately without fabricating speech
                     continue
 
-                feats = processor(
-                    win.samples,
-                    sampling_rate=win.sample_rate,
-                    return_tensors="pt",
-                ).input_features
+                active_regions = self._preprocessor.segment_active_regions(win)
+                if not active_regions:
+                    silence_windows += 1
+                    continue
 
-                gen_kwargs: dict[str, Any] = {
-                    "task": "transcribe",
-                    "return_timestamps": True,
-                }
-                if requested_language:
-                    gen_kwargs["language"] = requested_language
+                for reg_off_ms, reg_end_off_ms, reg_samples in active_regions:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise GenerationCancelledError("Transcription cancelled between regions.")
+                    reg_abs_start = win.start_ms + reg_off_ms
+                    reg_abs_end = min(win.end_ms, win.start_ms + reg_end_off_ms)
 
-                with torch.inference_mode():
-                    gen_out = model.generate(feats, **gen_kwargs)
+                    feats = processor(
+                        reg_samples,
+                        sampling_rate=win.sample_rate,
+                        return_tensors="pt",
+                    ).input_features
 
-                raw_ts_text = processor.tokenizer.decode(
-                    gen_out[0],
-                    skip_special_tokens=True,
-                    decode_with_timestamps=True,
-                )
-                lang_tok = _extract_language_code(processor, gen_out) or requested_language
-                if lang_tok:
-                    detected_langs.append(lang_tok)
+                    gen_kwargs: dict[str, Any] = {
+                        "task": "transcribe",
+                        "return_timestamps": True,
+                    }
+                    if requested_language:
+                        gen_kwargs["language"] = requested_language
 
-                win_dur_s = max(0.05, (win.end_ms - win.start_ms) / 1000.0)
-                spans = _parse_timestamped_spans(raw_ts_text, win_duration_s=win_dur_s)
+                    with torch.inference_mode():
+                        gen_out = model.generate(feats, **gen_kwargs)
 
-                if spans:
-                    for s_rel, e_rel, raw_txt in spans:
-                        if not raw_txt:
-                            continue
-                        if is_repetitive_hallucination(raw_txt):
-                            warnings.append(
-                                f"Window {win.window_index}: suppressed repetitive Whisper output."
+                    raw_ts_text = processor.tokenizer.decode(
+                        gen_out[0],
+                        skip_special_tokens=True,
+                        decode_with_timestamps=True,
+                    )
+                    lang_tok = _extract_language_code(processor, gen_out) or requested_language
+                    if lang_tok:
+                        detected_langs.append(lang_tok)
+
+                    reg_dur_s = max(0.05, (reg_abs_end - reg_abs_start) / 1000.0)
+                    spans = _parse_timestamped_spans(raw_ts_text, win_duration_s=reg_dur_s)
+
+                    if spans:
+                        for s_rel, e_rel, raw_txt in spans:
+                            if not raw_txt:
+                                continue
+                            if is_repetitive_hallucination(raw_txt):
+                                warnings.append(
+                                    f"Window {win.window_index}: suppressed repetitive "
+                                    "Whisper output."
+                                )
+                                continue
+                            abs_start = reg_abs_start + max(0, int(round(s_rel * 1000.0)))
+                            abs_end = reg_abs_start + max(
+                                max(0, int(round(s_rel * 1000.0))) + 1,
+                                int(round(e_rel * 1000.0)),
                             )
-                            continue
-                        abs_start = win.start_ms + max(0, int(round(s_rel * 1000.0)))
-                        abs_end = win.start_ms + max(
-                            max(0, int(round(s_rel * 1000.0))) + 1,
-                            int(round(e_rel * 1000.0)),
-                        )
-                        raw_segments.append(
-                            TranscriptSegmentDraft(
-                                segment_index=len(raw_segments),
-                                start_ms=abs_start,
-                                end_ms=min(win.end_ms, abs_end),
-                                original_text=raw_txt,
-                                normalized_text=normalize_transcript_text(raw_txt),
-                                language=lang_tok,
-                                timing_metadata={
-                                    "timing_provenance": "whisper_segment_timestamps",
-                                    "window_index": win.window_index,
-                                    "window_start_ms": win.start_ms,
-                                    "window_end_ms": win.end_ms,
-                                },
-                                confidence_metadata={
-                                    "window_rms": win.rms_amplitude,
-                                    "window_peak": win.peak_amplitude,
-                                    "hallucination_guard_passed": True,
-                                },
+                            raw_segments.append(
+                                TranscriptSegmentDraft(
+                                    segment_index=len(raw_segments),
+                                    start_ms=abs_start,
+                                    end_ms=min(reg_abs_end, abs_end),
+                                    original_text=raw_txt,
+                                    normalized_text=normalize_transcript_text(raw_txt),
+                                    language=lang_tok,
+                                    timing_metadata={
+                                        "timing_provenance": f"whisper_{win.timing_provenance}",
+                                        "window_index": win.window_index,
+                                        "window_start_ms": win.start_ms,
+                                        "window_end_ms": win.end_ms,
+                                        "overlap_prefix_ms": win.overlap_prefix_ms,
+                                        "region_offset_ms": reg_off_ms,
+                                    },
+                                    confidence_metadata={
+                                        "window_rms": win.rms_amplitude,
+                                        "window_peak": win.peak_amplitude,
+                                        "hallucination_guard_passed": True,
+                                    },
+                                )
                             )
-                        )
-                else:
-                    # Fallback to whole-window span when model omits timestamp tokens
-                    plain = processor.tokenizer.decode(
-                        gen_out[0], skip_special_tokens=True
-                    ).strip()
-                    if plain and not is_repetitive_hallucination(plain):
-                        raw_segments.append(
-                            TranscriptSegmentDraft(
-                                segment_index=len(raw_segments),
-                                start_ms=win.start_ms,
-                                end_ms=max(win.start_ms + 1, win.end_ms),
-                                original_text=plain,
-                                normalized_text=normalize_transcript_text(plain),
-                                language=lang_tok,
-                                timing_metadata={
-                                    "timing_provenance": "window_span_fallback",
-                                    "window_index": win.window_index,
-                                },
-                                confidence_metadata={
-                                    "window_rms": win.rms_amplitude,
-                                    "window_peak": win.peak_amplitude,
-                                },
+                    else:
+                        # Fallback to active-region span when model omits timestamp tokens
+                        plain = processor.tokenizer.decode(
+                            gen_out[0], skip_special_tokens=True
+                        ).strip()
+                        if plain and not is_repetitive_hallucination(plain):
+                            raw_segments.append(
+                                TranscriptSegmentDraft(
+                                    segment_index=len(raw_segments),
+                                    start_ms=reg_abs_start,
+                                    end_ms=max(reg_abs_start + 1, reg_abs_end),
+                                    original_text=plain,
+                                    normalized_text=normalize_transcript_text(plain),
+                                    language=lang_tok,
+                                    timing_metadata={
+                                        "timing_provenance": (
+                                            f"window_span_fallback_{win.timing_provenance}"
+                                        ),
+                                        "window_index": win.window_index,
+                                        "window_start_ms": win.start_ms,
+                                        "window_end_ms": win.end_ms,
+                                        "overlap_prefix_ms": win.overlap_prefix_ms,
+                                        "region_offset_ms": reg_off_ms,
+                                    },
+                                    confidence_metadata={
+                                        "window_rms": win.rms_amplitude,
+                                        "window_peak": win.peak_amplitude,
+                                    },
+                                )
                             )
-                        )
+                    if len(raw_segments) >= self._settings.whisper_max_segments_per_source:
+                        break
 
                 if len(raw_segments) >= self._settings.whisper_max_segments_per_source:
                     warnings.append(
@@ -248,7 +286,18 @@ class WhisperTranscriptionEngine:
                     had_partial_warning = True
                     break
 
-        effective_dur_ms = max(processed_duration_ms, metadata.duration_ms, 1)
+        dec_stats = self._decoder.last_decode_stats
+        warnings.extend(dec_stats.warnings)
+        if dec_stats.corrupted_packet_count > 0:
+            had_partial_warning = True
+
+        tl_start_ms = dec_stats.stream_start_ms
+        effective_dur_ms = max(
+            processed_duration_ms,
+            tl_start_ms + dec_stats.decoded_duration_ms,
+            metadata.duration_ms,
+            1,
+        )
         final_segments = reconcile_window_segments(
             raw_segments, max_duration_ms=effective_dur_ms
         )
@@ -262,7 +311,10 @@ class WhisperTranscriptionEngine:
             primary_lang = Counter(detected_langs).most_common(1)[0][0]
             lang_method = "whisper_decoder_language_token"
 
-        if not final_segments:
+        if not final_segments and had_partial_warning:
+            status = AudioLifecycleStatus.PARTIALLY_TRANSCRIBED.value
+            completeness = "PARTIAL"
+        elif not final_segments:
             status = AudioLifecycleStatus.NO_SPEECH_DETECTED.value
             completeness = "NO_SPEECH"
             warnings.append("No recognizable speech segments detected in audio recording.")
@@ -292,4 +344,15 @@ class WhisperTranscriptionEngine:
             transcript_hash=transcript_hash,
             status=status,
             warnings=list(dict.fromkeys(warnings)),
+            declared_duration_ms=metadata.duration_ms,
+            decoded_duration_ms=dec_stats.decoded_duration_ms,
+            decoded_sample_count=dec_stats.decoded_sample_count,
+            expected_window_count=max(expected_windows, completed_windows),
+            completed_window_count=completed_windows,
+            corrupted_packet_count=dec_stats.corrupted_packet_count,
+            estimated_lost_ms=dec_stats.estimated_lost_ms,
+            silence_window_count=silence_windows,
+            timing_provenance=dec_stats.timing_provenance,
+            missing_ranges=list(dec_stats.missing_ranges),
+            timeline_discontinuities=list(dec_stats.discontinuities),
         )

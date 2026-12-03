@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -45,6 +45,9 @@ class AudioAssetResponse(BaseModel):
     bitrate: int | None = None
     file_size_bytes: int
     decoder_backend: str
+    stream_start_ms: int = 0
+    container_origin_ms: int = 0
+    timing_provenance: str = "pts_derived"
     processing_status: str
     language: str | None = None
     transcript_id: UUID | None = None
@@ -75,6 +78,12 @@ class AudioTranscriptResponse(BaseModel):
     segment_count: int
     total_duration_ms: int
     processed_duration_ms: int
+    declared_duration_ms: int = 0
+    decoded_duration_ms: int = 0
+    corrupted_packet_count: int = 0
+    estimated_lost_ms: int = 0
+    silence_window_count: int = 0
+    coverage_metadata: dict[str, Any] | None = None
     processing_completeness: str
     status: str
     warnings: list[str] = Field(default_factory=list)
@@ -95,6 +104,7 @@ class AudioSearchRequest(BaseModel):
     language: str | None = Field(default=None, max_length=16)
     start_ms_gte: int | None = Field(default=None, ge=0)
     end_ms_lte: int | None = Field(default=None, ge=1)
+    temporal_filter_mode: Literal["overlap", "contained"] = "overlap"
     min_score: float | None = Field(default=None, ge=-1.0, le=1.0)
     require_kb_scope: bool = False
 

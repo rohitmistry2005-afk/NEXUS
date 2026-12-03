@@ -12,6 +12,7 @@ from backend.app.audio.contracts import (
 )
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import AudioValidationError
+from backend.app.media.timeline import CanonicalMediaTimeline
 
 _DISALLOWED_MAGIC_PREFIXES = (
     b"MZ",  # Windows PE executable
@@ -129,18 +130,18 @@ class AudioValidator:
                     details={"channels": channels},
                 )
 
+            timeline = CanonicalMediaTimeline.from_av_container(
+                container, av_time_base=av.time_base
+            )
+            stream_tl = timeline.streams.get(int(stream.index))
             duration_ms = 0
             duration_source = "unknown"
-            if container.duration is not None and container.duration > 0:
-                duration_ms = int(round((float(container.duration) / float(av.time_base)) * 1000.0))
-                duration_source = "container_header"
-            elif (
-                stream.duration is not None
-                and stream.time_base is not None
-                and stream.duration > 0
-            ):
-                duration_ms = int(round(float(stream.duration * stream.time_base) * 1000.0))
+            if stream_tl is not None and stream_tl.duration_ms and stream_tl.duration_ms > 0:
+                duration_ms = stream_tl.duration_ms
                 duration_source = "stream_header"
+            elif timeline.container_duration_ms and timeline.container_duration_ms > 0:
+                duration_ms = timeline.container_duration_ms
+                duration_source = "container_header"
             else:
                 warnings.append(
                     "Container duration metadata missing or unreliable; actual duration will be "
@@ -173,6 +174,7 @@ class AudioValidator:
                 media_type=canonical_mime,
                 decoder_backend="pyav",
                 warnings=warnings,
+                timeline_metadata=timeline.to_dict(),
             )
         except AudioValidationError:
             raise

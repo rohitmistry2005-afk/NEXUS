@@ -67,6 +67,7 @@ class AudioMetadata:
     media_type: str
     decoder_backend: str = "pyav"
     warnings: list[str] = field(default_factory=list)
+    timeline_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -81,6 +82,11 @@ class DecodedAudioWindow:
     rms_amplitude: float
     peak_amplitude: float
     overlap_prefix_ms: int = 0
+    timing_provenance: str = "pts_derived"
+    corrupt_packets_in_window: int = 0
+    estimated_lost_ms: int = 0
+    gaps: list[dict[str, Any]] = field(default_factory=list)
+    discontinuities: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -116,6 +122,17 @@ class TranscriptionOutput:
     transcript_hash: str
     status: str
     warnings: list[str] = field(default_factory=list)
+    declared_duration_ms: int = 0
+    decoded_duration_ms: int = 0
+    decoded_sample_count: int = 0
+    expected_window_count: int = 0
+    completed_window_count: int = 0
+    corrupted_packet_count: int = 0
+    estimated_lost_ms: int = 0
+    silence_window_count: int = 0
+    timing_provenance: str = "pts_derived"
+    missing_ranges: list[dict[str, Any]] = field(default_factory=list)
+    timeline_discontinuities: list[dict[str, Any]] = field(default_factory=list)
 
 
 def format_timestamp_ms(ms: int) -> str:
