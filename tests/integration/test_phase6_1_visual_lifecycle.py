@@ -129,9 +129,7 @@ def test_phase6_1_multipage_occurrence_vector_diagram_tamper_and_delete(
             json={"query": "yellow circle on red emblem", "knowledge_base_id": kb_id, "top_k": 5},
         ).json()
         assert s_res["total_results"] >= 1
-        top_hit = next(
-            r for r in s_res["results"] if r["visual_asset_id"] == raster_asset["id"]
-        )
+        top_hit = next(r for r in s_res["results"] if r["visual_asset_id"] == raster_asset["id"])
         assert top_hit["occurrence_pages"] == [1, 2]
         assert top_hit["occurrence_count"] == 2
 
@@ -147,9 +145,7 @@ def test_phase6_1_multipage_occurrence_vector_diagram_tamper_and_delete(
             "/api/v1/search/visual/text",
             json={"query": "yellow circle on red emblem", "knowledge_base_id": kb_id, "top_k": 5},
         ).json()
-        assert all(
-            r["visual_asset_id"] != raster_asset["id"] for r in s_after["results"]
-        )
+        assert all(r["visual_asset_id"] != raster_asset["id"] for r in s_after["results"])
         assert s_after["filtered_stale_or_orphaned"] >= 1
 
         # Cascade delete source cleans DB occurrences

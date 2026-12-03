@@ -23,9 +23,7 @@ class OCRResultRepository:
     def get_by_id(self, session: Session, ocr_id: str) -> OCRResult | None:
         return session.get(OCRResult, ocr_id)
 
-    def get_for_visual_asset(
-        self, session: Session, *, visual_asset_id: str
-    ) -> OCRResult | None:
+    def get_for_visual_asset(self, session: Session, *, visual_asset_id: str) -> OCRResult | None:
         stmt = (
             select(OCRResult)
             .where(

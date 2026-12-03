@@ -30,9 +30,7 @@ class EmbeddingModel(Base):
 
     __tablename__ = "embedding_models"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     model_name: Mapped[str] = mapped_column(String(128), nullable=False)
     repo_id: Mapped[str] = mapped_column(String(256), nullable=False)
     revision: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -64,9 +62,7 @@ class SourceIndexState(Base):
 
     __tablename__ = "source_index_states"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     source_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("sources.id", ondelete="CASCADE"),
@@ -124,9 +120,7 @@ class VectorReference(Base):
 
     __tablename__ = "vector_references"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     chunk_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("chunks.id", ondelete="CASCADE"),

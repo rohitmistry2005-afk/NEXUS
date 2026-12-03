@@ -99,9 +99,7 @@ def main() -> int:
                 b"NEXUS uses SQLite in WAL mode as its authoritative metadata catalog. "
                 b"Local Qdrant stores 384-dimensional embeddings produced by all-MiniLM-L6-v2.\n"
             )
-            doc2 = (
-                b"# Botany Notes\n\nPhotosynthesis converts sunlight into chemical energy.\n"
-            )
+            doc2 = b"# Botany Notes\n\nPhotosynthesis converts sunlight into chemical energy.\n"
 
             up1 = client.post(
                 "/api/v1/sources/upload",

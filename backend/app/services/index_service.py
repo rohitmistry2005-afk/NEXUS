@@ -216,9 +216,7 @@ class IndexService:
             ref_counts = self._vec_repo.count_by_status(
                 session, collection_name=self._vector_store.collection_name
             )
-            visual_ref_counts = self._visual_repo.count_by_status(
-                session, collection_name=vis_col
-            )
+            visual_ref_counts = self._visual_repo.count_by_status(session, collection_name=vis_col)
             model_row = self._model_repo.get_by_version(
                 session, self._settings.embedding_model_version
             )

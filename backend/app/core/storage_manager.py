@@ -144,9 +144,8 @@ class StorageManager:
             ("database", self._settings.resolved_database_path.parent),
         ):
             resolved = path.resolve()
-            if (
-                not self._settings.allow_external_storage_roots
-                and not resolved.is_relative_to(root)
+            if not self._settings.allow_external_storage_roots and not resolved.is_relative_to(
+                root
             ):
                 raise UnsafeStoragePathError(
                     f"Managed storage root '{label}' is outside the approved project root."

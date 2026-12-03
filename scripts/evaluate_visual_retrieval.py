@@ -80,9 +80,7 @@ def _draw_fixture(kind: str, variant: int) -> bytes:
         for r in range(4):
             for c in range(4):
                 col = (20, 20, 20) if (r + c) % 2 == 0 else (240, 240, 240)
-                d.rectangle(
-                    [c * cell, r * cell, (c + 1) * cell, (r + 1) * cell], fill=col
-                )
+                d.rectangle([c * cell, r * cell, (c + 1) * cell, (r + 1) * cell], fill=col)
     else:  # "purple_diamond"
         d.polygon(
             [

@@ -93,9 +93,7 @@ def test_pdf_processor_native_scanned_mixed_limits_and_security(
         tmp_path / "mixed.pdf",
         ["Extractable page one content with sufficient length.", ""],
     )
-    res_mixed = proc.extract(
-        source_id="src-mix", file_path=mixed_path, ctx=_ctx(isolated_settings)
-    )
+    res_mixed = proc.extract(source_id="src-mix", file_path=mixed_path, ctx=_ctx(isolated_settings))
     assert res_mixed.extraction_completeness == "PARTIAL"
     assert res_mixed.ocr_required is True
     assert res_mixed.ocr_pages == [2]
@@ -127,9 +125,7 @@ def test_pdf_processor_native_scanned_mixed_limits_and_security(
         )
 
 
-def test_docx_processor_and_archive_security(
-    isolated_settings: Settings, tmp_path: Path
-) -> None:
+def test_docx_processor_and_archive_security(isolated_settings: Settings, tmp_path: Path) -> None:
     validator = DocumentValidator(isolated_settings)
     proc = DocxDocumentProcessor()
 

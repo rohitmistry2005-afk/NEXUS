@@ -339,3 +339,21 @@ class ExternalVisualNotAuthorizedError(NexusError):
     http_status = 403
 
 
+class StructuredDataError(NexusError):
+    error_code = "STRUCTURED_DATA_ERROR"
+    http_status = 400
+
+
+class StructuredTableNotFoundError(NexusError):
+    error_code = "STRUCTURED_TABLE_NOT_FOUND"
+    http_status = 404
+
+
+class AnalyticalQueryValidationError(NexusError):
+    error_code = "ANALYTICAL_QUERY_VALIDATION_ERROR"
+    http_status = 422
+
+
+class ExternalStructuredNotAuthorizedError(NexusError):
+    error_code = "EXTERNAL_STRUCTURED_NOT_AUTHORIZED"
+    http_status = 403

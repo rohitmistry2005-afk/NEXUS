@@ -106,9 +106,7 @@ def resolve_safe_path(base_dir: Path, candidate: str | Path) -> Path:
 
     base_resolved = base_dir.resolve()
     if is_symlink_or_reparse_point(base_dir):
-        raise UnsafeStoragePathError(
-            "Base directory cannot be a symbolic link or reparse point."
-        )
+        raise UnsafeStoragePathError("Base directory cannot be a symbolic link or reparse point.")
 
     # Walk each segment before full resolution to validate names and detect intermediate links
     current = base_resolved

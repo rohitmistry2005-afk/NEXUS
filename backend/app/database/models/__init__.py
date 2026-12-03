@@ -16,6 +16,13 @@ from backend.app.database.models.lifecycle_event import LifecycleEvent
 from backend.app.database.models.message import Message
 from backend.app.database.models.ocr_result import OCRResult
 from backend.app.database.models.source import Source
+from backend.app.database.models.structured_data import (
+    AnalyticalQueryRun,
+    StructuredColumn,
+    StructuredDataset,
+    StructuredRow,
+    StructuredTable,
+)
 from backend.app.database.models.visual_asset import (
     VisualAsset,
     VisualAssetOccurrence,
@@ -42,4 +49,9 @@ __all__ = [
     "VisualAssetOccurrence",
     "VisualVectorReference",
     "OCRResult",
+    "StructuredDataset",
+    "StructuredTable",
+    "StructuredColumn",
+    "StructuredRow",
+    "AnalyticalQueryRun",
 ]

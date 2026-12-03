@@ -146,9 +146,7 @@ class ModelManager:
             if spec.availability_checker is not None:
                 available, ver_status = spec.availability_checker(spec)
                 verification_status = ver_status
-                initial_status = (
-                    ModelStatus.AVAILABLE if available else ModelStatus.NOT_INSTALLED
-                )
+                initial_status = ModelStatus.AVAILABLE if available else ModelStatus.NOT_INSTALLED
             record = ManagedModel(
                 spec=spec,
                 status=initial_status,

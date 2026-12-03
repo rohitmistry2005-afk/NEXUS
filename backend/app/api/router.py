@@ -17,6 +17,7 @@ from backend.app.api.v1 import (
     search,
     sources,
     system,
+    tables,
     vectors,
     visual_assets,
 )
@@ -36,3 +37,5 @@ api_v1_router.include_router(chat.router)
 api_v1_router.include_router(citations.router)
 api_v1_router.include_router(generation.router)
 api_v1_router.include_router(visual_assets.router)
+api_v1_router.include_router(tables.router)
+api_v1_router.include_router(tables.analytics_router)

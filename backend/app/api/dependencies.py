@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import Request
 
+from backend.app.retrieval.table_search import TableSearchService
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
 from backend.app.services.generation_manager import GenerationManager
@@ -14,6 +15,7 @@ from backend.app.services.knowledge_service import KnowledgeService
 from backend.app.services.ocr_service import OcrService
 from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
+from backend.app.services.structured_service import StructuredService
 from backend.app.services.system_service import SystemService
 from backend.app.services.visual_service import VisualService
 
@@ -64,3 +66,11 @@ def get_ocr_service(request: Request) -> OcrService:
 
 def get_visual_service(request: Request) -> VisualService:
     return request.app.state.container.visual_service
+
+
+def get_structured_service(request: Request) -> StructuredService:
+    return request.app.state.container.structured_service
+
+
+def get_table_search_service(request: Request) -> TableSearchService:
+    return request.app.state.container.table_search_service

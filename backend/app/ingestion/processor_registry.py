@@ -8,6 +8,10 @@ from backend.app.ingestion.processors.docx_processor import DocxDocumentProcesso
 from backend.app.ingestion.processors.image_processor import ImageDocumentProcessor
 from backend.app.ingestion.processors.markdown_processor import MarkdownDocumentProcessor
 from backend.app.ingestion.processors.pdf_processor import PdfDocumentProcessor
+from backend.app.ingestion.processors.structured_processor import (
+    CsvDocumentProcessor,
+    XlsxDocumentProcessor,
+)
 from backend.app.ingestion.processors.text_processor import TextDocumentProcessor
 
 
@@ -50,4 +54,8 @@ def create_default_processor_registry() -> ProcessorRegistry:
     registry.register(TextDocumentProcessor())
     registry.register(MarkdownDocumentProcessor())
     registry.register(ImageDocumentProcessor())
+    csv_proc = CsvDocumentProcessor()
+    registry.register(csv_proc)
+    registry._by_type["tsv"] = csv_proc
+    registry.register(XlsxDocumentProcessor())
     return registry

@@ -10,6 +10,7 @@ from typing import Any
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
     ExternalGenerationNotAuthorizedError,
+    ExternalStructuredNotAuthorizedError,
     ExternalVisualNotAuthorizedError,
 )
 
@@ -141,6 +142,47 @@ class PrivacyGate:
             return True
 
         return False
+
+    def evaluate_external_structured_request(
+        self,
+        *,
+        requested_provider: str,
+        request_allows_external: bool,
+        request_allows_external_structured: bool,
+        structured_payload_bytes: int = 0,
+    ) -> bool:
+        """Enforce separate opt-in and payload cap before sending table results externally."""
+        norm_provider = (requested_provider or "local").strip().lower()
+        if norm_provider == "local":
+            return False
+
+        if not bool(request_allows_external_structured):
+            return False
+
+        if not self._settings.allow_external_generation or not request_allows_external:
+            raise ExternalStructuredNotAuthorizedError(
+                "External structured generation requires external generation opt-in as well.",
+                details={
+                    "provider": norm_provider,
+                    "allow_external_generation": self._settings.allow_external_generation,
+                    "request_allows_external": request_allows_external,
+                },
+            )
+        if not self._settings.allow_external_structured_generation:
+            raise ExternalStructuredNotAuthorizedError(
+                "External structured transmission is disabled by "
+                "NEXUS_ALLOW_EXTERNAL_STRUCTURED_GENERATION=false.",
+                details={"provider": norm_provider, "config_structured_enabled": False},
+            )
+        if structured_payload_bytes > self._settings.structured_external_max_payload_bytes:
+            raise ExternalStructuredNotAuthorizedError(
+                "External structured payload exceeds configured privacy byte ceiling.",
+                details={
+                    "structured_payload_bytes": structured_payload_bytes,
+                    "max_payload_bytes": self._settings.structured_external_max_payload_bytes,
+                },
+            )
+        return True
 
     def minimize_evidence_for_external(
         self, evidences: list[dict[str, Any]]

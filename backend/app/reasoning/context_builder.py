@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
 from typing import Any
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import ContextBudgetExceededError, ImageValidationError
-from backend.app.providers.contracts import PromptEvidence, PromptVisualEvidence
+from backend.app.providers.contracts import (
+    PromptEvidence,
+    PromptStructuredEvidence,
+    PromptVisualEvidence,
+)
 from backend.app.vision.image_preprocessor import ImagePreprocessor
 
 _TOKEN_ESTIMATION_METHOD = "char_div_4_approx"
@@ -34,6 +39,9 @@ class BuiltContext:
     visual_evidences: list[PromptVisualEvidence] = field(default_factory=list)
     visual_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
     visual_payload_bytes: int = 0
+    structured_evidences: list[PromptStructuredEvidence] = field(default_factory=list)
+    structured_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
+    structured_payload_bytes: int = 0
 
     @property
     def combined_evidence_map(self) -> dict[str, dict[str, Any]]:
@@ -48,6 +56,14 @@ class BuiltContext:
             )
             annotated["modality"] = "visual"
             merged[vid] = annotated
+        for tid, titem in self.structured_evidence_map.items():
+            annotated = dict(titem)
+            annotated.setdefault(
+                "text",
+                titem.get("schema_summary") or f"Structured table {titem.get('table_name', tid)}",
+            )
+            annotated["modality"] = "structured"
+            merged[tid] = annotated
         return merged
 
 
@@ -70,6 +86,7 @@ class ContextBuilder:
         recent_messages: list[dict[str, str]],
         system_instructions: str,
         selected_visual_candidates: list[dict[str, Any]] | None = None,
+        selected_structured_candidates: list[dict[str, Any]] | None = None,
     ) -> BuiltContext:
         budget = self._settings.generation_max_input_tokens
         max_chars = self._settings.rag_max_context_chars
@@ -152,8 +169,7 @@ class ContextBuilder:
                 )
             except ImageValidationError as exc:
                 warnings.append(
-                    f"Excluded visual evidence '{vitem.get('source_filename')}' "
-                    f"({exc.message})."
+                    f"Excluded visual evidence '{vitem.get('source_filename')}' ({exc.message})."
                 )
                 continue
             deriv_size = deriv_path.stat().st_size
@@ -215,14 +231,74 @@ class ContextBuilder:
             prompt_visual_evidences.append(pve)
             visual_evidence_map[vid] = vitem
 
+        struct_cands = list(selected_structured_candidates or [])
+        prompt_struct_evidences: list[PromptStructuredEvidence] = []
+        struct_evidence_map: dict[str, dict[str, Any]] = {}
+        struct_payload_bytes = 0
+        max_struct_tables = self._settings.structured_max_tables_in_rag
+        max_struct_bytes = self._settings.structured_external_max_payload_bytes
+        next_t_idx = 1
+
+        for titem in struct_cands[:max_struct_tables]:
+            comp_payload = json.dumps(
+                {
+                    "schema_summary": titem.get("schema_summary"),
+                    "computed_summary": titem.get("computed_summary"),
+                    "computed_rows": (titem.get("computed_rows") or [])[:15],
+                    "sample_rows": (titem.get("sample_rows") or [])[:5],
+                },
+                ensure_ascii=False,
+            )
+            t_bytes = len(comp_payload.encode("utf-8"))
+            t_tokens = self._approx_tokens(comp_payload) + _EVIDENCE_METADATA_TOKENS
+            if used_tokens + t_tokens > budget:
+                warnings.append(
+                    f"Skipped structured table '{titem.get('table_name')}' due to token budget."
+                )
+                continue
+            if struct_payload_bytes + t_bytes > max_struct_bytes:
+                warnings.append(
+                    f"Excluded structured table '{titem.get('table_name')}' to stay within "
+                    f"{max_struct_bytes} byte structured payload cap."
+                )
+                continue
+            tid = f"T{next_t_idx}"
+            next_t_idx += 1
+            used_tokens += t_tokens
+            struct_payload_bytes += t_bytes
+            pse = PromptStructuredEvidence(
+                evidence_id=tid,
+                table_id=str(titem["table_id"]),
+                source_id=str(titem["source_id"]),
+                source_filename=str(titem["source_filename"]),
+                table_name=str(titem["table_name"]),
+                content_generation=int(titem["content_generation"]),
+                index_generation=int(titem.get("index_generation", titem["content_generation"])),
+                row_count=int(titem.get("row_count") or 0),
+                column_count=int(titem.get("column_count") or 0),
+                score=float(titem.get("score") or 1.0),
+                sheet_name=titem.get("sheet_name"),
+                source_page_number=titem.get("source_page_number"),
+                extraction_method=str(titem.get("extraction_method") or "CSV_PARSER"),
+                schema_summary=str(titem.get("schema_summary") or ""),
+                sample_rows=list(titem.get("sample_rows") or [])[:5],
+                query_run_id=titem.get("query_run_id"),
+                query_plan=titem.get("query_plan"),
+                computed_summary=dict(titem.get("computed_summary") or {}),
+                computed_rows=list(titem.get("computed_rows") or [])[:15],
+                cell_citations=list(titem.get("cell_citations") or [])[:12],
+            )
+            prompt_struct_evidences.append(pse)
+            struct_evidence_map[tid] = titem
+
         token_method = (
             _MULTIMODAL_TOKEN_ESTIMATION_METHOD
             if prompt_visual_evidences
             else _TOKEN_ESTIMATION_METHOD
         )
 
-        if (selected_candidates or visual_cands) and not (
-            prompt_evidences or prompt_visual_evidences
+        if (selected_candidates or visual_cands or struct_cands) and not (
+            prompt_evidences or prompt_visual_evidences or prompt_struct_evidences
         ):
             raise ContextBudgetExceededError(
                 "All retrieved evidence passages exceed the configured input context budget.",
@@ -263,4 +339,7 @@ class ContextBuilder:
             visual_evidences=prompt_visual_evidences,
             visual_evidence_map=visual_evidence_map,
             visual_payload_bytes=visual_payload_bytes,
+            structured_evidences=prompt_struct_evidences,
+            structured_evidence_map=struct_evidence_map,
+            structured_payload_bytes=struct_payload_bytes,
         )

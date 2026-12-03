@@ -157,6 +157,26 @@ class GeminiGenerationProvider(GenerationProvider):
                     loc += f", L{ev.line_start}-{ev.line_end or ev.line_start}"
                 parts.append(f"[{ev.evidence_id}] ({loc})\n{ev.text}")
 
+        if request.structured_evidences and request.allow_external_structured:
+            parts.append(
+                "STRUCTURED TABLE ANALYTICS (DETERMINISTIC RESULTS — CITE [T#], "
+                "DO NOT ALTER NUMBERS):"
+            )
+            for te in request.structured_evidences:
+                t_payload = {
+                    "table_name": te.table_name,
+                    "source_filename": te.source_filename,
+                    "sheet_name": te.sheet_name,
+                    "schema_summary": te.schema_summary[:600],
+                    "computed_summary": te.computed_summary,
+                    "computed_rows": te.computed_rows[:10],
+                    "cell_citations": te.cell_citations[:6],
+                }
+                parts.append(
+                    f"[{te.evidence_id}] ({te.source_filename} :: {te.table_name})\n"
+                    + json.dumps(t_payload, ensure_ascii=False)
+                )
+
         if not (request.visual_evidences and request.allow_external_visual):
             parts.append(f"USER QUESTION:\n{request.question}")
             return "\n\n".join(parts)
@@ -175,9 +195,7 @@ class GeminiGenerationProvider(GenerationProvider):
             if not ve.derivative_storage_reference:
                 continue
             try:
-                deriv_path = preprocessor.verify_managed_derivative(
-                    ve.derivative_storage_reference
-                )
+                deriv_path = preprocessor.verify_managed_derivative(ve.derivative_storage_reference)
             except Exception:
                 continue
             raw_bytes = deriv_path.read_bytes()
@@ -295,6 +313,10 @@ class GeminiGenerationProvider(GenerationProvider):
                     if request.visual_evidences and request.allow_external_visual:
                         resp.transmitted_categories.append("minimized_visual_derivatives")
                         resp.generation_mode = "multimodal_grounded_llm"
+                    if request.structured_evidences and request.allow_external_structured:
+                        resp.transmitted_categories.append("minimized_structured_analytics")
+                        if not (request.visual_evidences and request.allow_external_visual):
+                            resp.generation_mode = "structured_analysis"
                     return resp
                 except InvalidProviderResponseError as parse_exc:
                     parse_exc.details.update(
@@ -330,9 +352,7 @@ class GeminiGenerationProvider(GenerationProvider):
                         raise classified_exc from exc
                     last_exc = classified_exc
                     if attempt < max_attempts:
-                        backoff = min(8.0, (2 ** (attempt - 1)) * 0.75) + random.uniform(
-                            0.05, 0.35
-                        )
+                        backoff = min(8.0, (2 ** (attempt - 1)) * 0.75) + random.uniform(0.05, 0.35)
                         delay = retry_after or backoff
                         if cancel_event is not None and cancel_event.wait(timeout=delay):
                             raise GenerationCancelledError(
@@ -425,11 +445,7 @@ class GeminiGenerationProvider(GenerationProvider):
                 False,
                 None,
             )
-        if (
-            status_code in (400, 404)
-            or "invalid_argument" in lower
-            or "not found" in lower
-        ):
+        if status_code in (400, 404) or "invalid_argument" in lower or "not found" in lower:
             return (
                 InvalidProviderResponseError(
                     f"Gemini request rejected by API: {msg[:300]}",

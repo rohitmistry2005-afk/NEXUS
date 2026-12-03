@@ -37,6 +37,7 @@ from backend.app.jobs.recovery import recover_interrupted_jobs
 from backend.app.ml.model_registry import register_default_models
 from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.registry import GenerationProviderRegistry
+from backend.app.retrieval.table_search import TableSearchService
 from backend.app.schemas.common import ErrorResponse
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
@@ -48,6 +49,7 @@ from backend.app.services.knowledge_service import KnowledgeService
 from backend.app.services.ocr_service import OcrService
 from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
+from backend.app.services.structured_service import StructuredService
 from backend.app.services.system_service import SystemService
 from backend.app.services.visual_service import VisualService
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
@@ -83,6 +85,8 @@ class AppContainer:
     system_service: SystemService
     ocr_service: OcrService
     visual_service: VisualService
+    structured_service: StructuredService
+    table_search_service: TableSearchService
     provider_registry: GenerationProviderRegistry
     conversation_service: ConversationService
     generation_manager: GenerationManager
@@ -162,6 +166,13 @@ def build_container(
         resource_guard=resource_guard,
     )
     visual_service = VisualService(settings=settings, db=db)
+    structured_service = StructuredService(settings=settings, db=db)
+    table_search_service = TableSearchService(
+        settings=settings,
+        db=db,
+        text_encoder=text_encoder,
+        vector_store=vector_store,
+    )
     job_service = JobService(
         db=db,
         queue=job_queue,
@@ -212,6 +223,8 @@ def build_container(
         system_service=system_service,
         ocr_service=ocr_service,
         visual_service=visual_service,
+        structured_service=structured_service,
+        table_search_service=table_search_service,
         provider_registry=provider_registry,
         conversation_service=conversation_service,
         generation_manager=generation_manager,

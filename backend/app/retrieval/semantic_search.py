@@ -64,9 +64,7 @@ class SemanticRetriever:
                     )
             if clean_source_ids:
                 rows = list(
-                    session.scalars(
-                        select(Source).where(Source.id.in_(clean_source_ids))
-                    ).all()
+                    session.scalars(select(Source).where(Source.id.in_(clean_source_ids))).all()
                 )
                 row_map = {r.id: r for r in rows}
                 missing = [sid for sid in clean_source_ids if sid not in row_map]
@@ -76,9 +74,7 @@ class SemanticRetriever:
                         details={"missing_source_ids": missing},
                     )
                 if knowledge_base_id is not None:
-                    foreign = [
-                        r.id for r in rows if r.knowledge_base_id != knowledge_base_id
-                    ]
+                    foreign = [r.id for r in rows if r.knowledge_base_id != knowledge_base_id]
                     if foreign:
                         raise RetrievalScopeError(
                             "source_ids contain sources outside the selected knowledge base.",

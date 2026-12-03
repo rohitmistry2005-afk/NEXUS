@@ -25,6 +25,7 @@ from backend.app.database.repositories.job_repository import JobRepository
 from backend.app.database.repositories.knowledge_repository import KnowledgeRepository
 from backend.app.database.repositories.lifecycle_repository import LifecycleRepository
 from backend.app.database.repositories.source_repository import SourceRepository
+from backend.app.database.repositories.structured_repository import StructuredRepository
 from backend.app.database.repositories.vector_repository import (
     SourceIndexStateRepository,
     VectorReferenceRepository,
@@ -64,6 +65,7 @@ class SourceService:
         self._vec_repo = VectorReferenceRepository()
         self._state_repo = SourceIndexStateRepository()
         self._visual_repo = VisualAssetRepository()
+        self._structured_repo = StructuredRepository()
         self._lifecycle_repo = LifecycleRepository()
         self._citation_repo = CitationRepository()
 
@@ -81,9 +83,7 @@ class SourceService:
         # Validate relative path strictly inside project-controlled uploads storage
         resolved_target = self._storage.resolve_storage_path("uploads", relative_storage_path)
         uploads_root = self._storage.settings.resolved_uploads_dir.resolve()
-        normalized_rel = (
-            Path("uploads") / resolved_target.relative_to(uploads_root)
-        ).as_posix()
+        normalized_rel = (Path("uploads") / resolved_target.relative_to(uploads_root)).as_posix()
 
         safe_stored_name = sanitize_filename(original_filename)
         ext = Path(original_filename).suffix.lower()[:32]
@@ -191,6 +191,13 @@ class SourceService:
             kb_id = source.knowledge_base_id
             prev_gen = source.content_generation
             point_ids = self._vec_repo.mark_all_invalidated_for_source(session, source_id)
+            old_tables, _ = self._structured_repo.list_tables_for_source(
+                session, source_id=source_id, exclude_stale=False, limit=200
+            )
+            for tbl in old_tables:
+                if tbl.vector_point_id and tbl.vector_point_id not in point_ids:
+                    point_ids.append(tbl.vector_point_id)
+            self._structured_repo.mark_stale_for_source(session, source_id=source_id)
             visual_point_ids = self._visual_repo.mark_vector_refs_stale(
                 session, source_id=source_id, exclude_generation=None
             )

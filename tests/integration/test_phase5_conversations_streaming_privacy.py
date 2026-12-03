@@ -293,7 +293,7 @@ def test_phase5_end_to_end_rag_citations_abstention_followup_and_lifecycle(
         for block in raw_sse.strip().split("\n\n"):
             lines = block.strip().splitlines()
             if len(lines) >= 2 and lines[1].startswith("data: "):
-                events.append(json.loads(lines[1][len("data: "):]))
+                events.append(json.loads(lines[1][len("data: ") :]))
         ev_names = [e["event"] for e in events]
         assert ev_names[0] == "start"
         assert "retrieval_started" in ev_names

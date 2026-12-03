@@ -204,6 +204,24 @@ class Settings(BaseSettings):
     pdf_vector_diagram_min_width_pt: float = Field(default=90.0, ge=24.0, le=500.0)
     pdf_vector_diagram_min_height_pt: float = Field(default=70.0, ge=24.0, le=500.0)
     pdf_max_occurrences_per_asset: int = Field(default=100, ge=1, le=500)
+    # Phase 7 structured data & table intelligence (external structured transmission disabled)
+    structured_enabled: bool = True
+    max_csv_size_mb: int = Field(default=15, ge=1, le=50)
+    max_xlsx_size_mb: int = Field(default=15, ge=1, le=50)
+    structured_max_sheets_per_workbook: int = Field(default=15, ge=1, le=50)
+    structured_max_tables_per_source: int = Field(default=30, ge=1, le=100)
+    structured_max_columns_per_table: int = Field(default=64, ge=2, le=200)
+    structured_max_rows_per_table: int = Field(default=10_000, ge=10, le=50_000)
+    structured_max_total_rows_per_source: int = Field(default=25_000, ge=10, le=100_000)
+    structured_max_cell_chars: int = Field(default=1000, ge=64, le=8000)
+    structured_max_scan_rows: int = Field(default=5000, ge=10, le=50_000)
+    structured_xlsx_max_entries: int = Field(default=2000, ge=10, le=20_000)
+    structured_xlsx_max_uncompressed_bytes: int = Field(default=100 * 1024 * 1024, ge=1024 * 1024)
+    structured_xlsx_max_compression_ratio: float = Field(default=100.0, ge=5.0, le=1000.0)
+    structured_max_tables_in_rag: int = Field(default=3, ge=1, le=10)
+    structured_max_sample_rows_in_rag: int = Field(default=5, ge=1, le=20)
+    structured_external_max_payload_bytes: int = Field(default=65_536, ge=1024, le=512_000)
+    allow_external_structured_generation: bool = False
     multimodal_max_text_evidence: int = Field(default=5, ge=1, le=15)
     multimodal_max_visual_evidence: int = Field(default=3, ge=0, le=4)
     multimodal_hard_max_visual_evidence: int = Field(default=4, ge=1, le=4)
@@ -224,6 +242,7 @@ class Settings(BaseSettings):
             return val or None
         val = self.gemini_api_key.get_secret_value().strip()
         return val or None
+
     docx_max_entries: int = Field(default=2000, ge=10, le=20000)
     docx_max_uncompressed_bytes: int = Field(default=100 * 1024 * 1024, ge=1024 * 1024)
     docx_max_entry_bytes: int = Field(default=25 * 1024 * 1024, ge=1024 * 1024)

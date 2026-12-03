@@ -31,9 +31,7 @@ class OCRResult(Base):
 
     __tablename__ = "ocr_results"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     visual_asset_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("visual_assets.id", ondelete="CASCADE"),
@@ -75,9 +73,7 @@ class OCRResult(Base):
         JSON, nullable=False, default=dict
     )
     processing_duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    status: Mapped[str] = mapped_column(
-        String(32), nullable=False, default="COMPLETED", index=True
-    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="COMPLETED", index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now
     )

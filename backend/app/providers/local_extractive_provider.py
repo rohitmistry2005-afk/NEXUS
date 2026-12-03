@@ -64,7 +64,11 @@ class LocalExtractiveProvider(GenerationProvider):
         if cancel_event is not None and cancel_event.is_set():
             raise GenerationCancelledError("Local extractive generation was cancelled.")
 
-        if not request.evidences and not request.visual_evidences:
+        if (
+            not request.evidences
+            and not request.visual_evidences
+            and not request.structured_evidences
+        ):
             payload = StructuredGenerationPayload(
                 answer=(
                     "The selected knowledge base does not contain sufficient evidence "
@@ -129,6 +133,49 @@ class LocalExtractiveProvider(GenerationProvider):
             lines.append(f"[{ve.evidence_id}] ({v_loc}) {v_desc}")
             claims.append(StructuredClaim(text=v_desc[:1500], evidence_ids=[ve.evidence_id]))
 
+        has_structured = False
+        for te in request.structured_evidences[:3]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Local structured generation was cancelled.")
+            has_structured = True
+            t_loc = f"{te.source_filename}, table '{te.table_name}'"
+            if te.sheet_name:
+                t_loc += f", sheet '{te.sheet_name}'"
+            if te.source_page_number is not None:
+                t_loc += f", p. {te.source_page_number}"
+            summary = te.computed_summary or {}
+            metrics = summary.get("metrics") or {}
+            comparison = summary.get("comparison") or {}
+            groups = summary.get("groups") or []
+            if comparison:
+                comp_desc = (
+                    f"Comparison on {comparison.get('metric')}: "
+                    f"group_a={comparison.get('group_a')}, group_b={comparison.get('group_b')}, "
+                    f"abs_diff={comparison.get('absolute_difference')}, "
+                    f"pct_diff={comparison.get('percent_difference')}%"
+                )
+            elif metrics:
+                comp_desc = "Computed metrics: " + ", ".join(f"{k}={v}" for k, v in metrics.items())
+            elif groups:
+                comp_desc = "Grouped results: " + "; ".join(
+                    ", ".join(f"{k}={v}" for k, v in g.items()) for g in groups[:5]
+                )
+            elif te.computed_rows:
+                comp_desc = "Matched rows: " + "; ".join(
+                    ", ".join(f"{k}={v}" for k, v in r.items() if k != "_row_index")
+                    for r in te.computed_rows[:5]
+                )
+            else:
+                comp_desc = te.schema_summary[:350]
+            if te.cell_citations:
+                cells_txt = ", ".join(
+                    f"{c['ref_id']}=row{c['row_index']}.{c['column']}:{c['raw_value']}"
+                    for c in te.cell_citations[:4]
+                )
+                comp_desc += f" (Cells: {cells_txt})"
+            lines.append(f"[{te.evidence_id}] ({t_loc}) {comp_desc}")
+            claims.append(StructuredClaim(text=comp_desc[:1500], evidence_ids=[te.evidence_id]))
+
         if not claims:
             payload = StructuredGenerationPayload(
                 answer=(
@@ -149,10 +196,18 @@ class LocalExtractiveProvider(GenerationProvider):
                 latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             )
 
-        gen_mode = "visual_retrieval" if has_visual else "extractive"
+        gen_mode = (
+            "structured_analysis"
+            if has_structured
+            else ("visual_retrieval" if has_visual else "extractive")
+        )
         limitations = [
-            "Generated using local extractive fallback without generative LLM synthesis."
+            "Generated using local deterministic fallback without external LLM synthesis."
         ]
+        if has_structured:
+            limitations.append(
+                "Numeric metrics computed deterministically by AnalyticsEngine in Python."
+            )
         if has_visual:
             limitations.append(
                 "Local mode returns CLIP-retrieved visual matches and OCR text without "

@@ -44,10 +44,13 @@ class ResultHydrator:
         required_kb_id: str | None = None,
         allowed_source_ids: set[str] | None = None,
     ) -> HydrationBatchResult:
-        if not raw_hits:
+        chunk_hits = [
+            h for h in raw_hits if (h.payload or {}).get("record_type") != "structured_table"
+        ]
+        if not chunk_hits:
             return HydrationBatchResult(candidates=[], filtered_count=0)
 
-        point_ids = [h.point_id for h in raw_hits]
+        point_ids = [h.point_id for h in chunk_hits]
         candidates: list[dict[str, Any]] = []
         filtered = 0
 

@@ -210,9 +210,7 @@ class WorkerManager:
         )
 
         def _runner() -> None:
-            prev_owner = (
-                self._resource_guard.bind_thread_owner(worker_id) if is_heavy else None
-            )
+            prev_owner = self._resource_guard.bind_thread_owner(worker_id) if is_heavy else None
             worker.state = WorkerState.RUNNING
             start_monotonic = time.monotonic()
             now_utc = datetime.now(UTC).isoformat()
@@ -226,9 +224,7 @@ class WorkerManager:
             res_holder: list[Any] = []
 
             def _exec_target() -> None:
-                exec_prev = (
-                    self._resource_guard.bind_thread_owner(worker_id) if is_heavy else None
-                )
+                exec_prev = self._resource_guard.bind_thread_owner(worker_id) if is_heavy else None
                 try:
                     res_holder.append(task_fn(ctx))
                 except BaseException as exc:

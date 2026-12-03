@@ -12,11 +12,7 @@ class ChunkRepository:
     """Encapsulates SQLAlchemy persistence for Chunk records and unit associations."""
 
     def get_by_id(self, session: Session, chunk_id: str) -> Chunk | None:
-        stmt = (
-            select(Chunk)
-            .options(selectinload(Chunk.unit_links))
-            .where(Chunk.id == chunk_id)
-        )
+        stmt = select(Chunk).options(selectinload(Chunk.unit_links)).where(Chunk.id == chunk_id)
         return session.scalar(stmt)
 
     def list_by_source(
@@ -32,9 +28,7 @@ class ChunkRepository:
             .options(selectinload(Chunk.unit_links))
             .where(Chunk.source_id == source_id)
         )
-        count_stmt = (
-            select(func.count()).select_from(Chunk).where(Chunk.source_id == source_id)
-        )
+        count_stmt = select(func.count()).select_from(Chunk).where(Chunk.source_id == source_id)
         total = int(session.scalar(count_stmt) or 0)
         items = list(
             session.scalars(

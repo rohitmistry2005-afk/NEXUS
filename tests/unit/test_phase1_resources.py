@@ -387,9 +387,7 @@ def test_log_rotation_and_secret_redaction(isolated_settings: Settings) -> None:
 
         log_files = list(isolated_settings.resolved_log_dir.glob("nexus.log*"))
         assert len(log_files) >= 2
-        combined = "".join(
-            p.read_text(encoding="utf-8", errors="ignore") for p in log_files
-        )
+        combined = "".join(p.read_text(encoding="utf-8", errors="ignore") for p in log_files)
         assert "supersecret123" not in combined
         assert "mysecret" not in combined
         assert "[REDACTED]" in combined

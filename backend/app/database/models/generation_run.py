@@ -30,9 +30,7 @@ class GenerationRun(Base):
 
     __tablename__ = "generation_runs"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     conversation_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("conversations.id", ondelete="CASCADE"),
@@ -73,11 +71,17 @@ class GenerationRun(Base):
     provider_attempts_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     provider_retries_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     transmitted_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    external_visual_authorized: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False
-    )
+    external_visual_authorized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     visual_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     external_image_payload_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    external_structured_authorized: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    structured_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    external_structured_payload_bytes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    analytical_query_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     token_estimation_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
     fallback_reason: Mapped[str | None] = mapped_column(String(256), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -98,9 +102,7 @@ class GenerationEvidence(Base):
 
     __tablename__ = "generation_evidences"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     generation_run_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("generation_runs.id", ondelete="CASCADE"),

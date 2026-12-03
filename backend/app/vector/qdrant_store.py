@@ -208,6 +208,7 @@ class QdrantLocalVectorStore:
         source_ids: list[str] | None = None,
         file_types: list[str] | None = None,
         asset_types: list[str] | None = None,
+        record_type: str | None = None,
         min_score: float | None = None,
         collection_name: str | None = None,
     ) -> list[VectorSearchHit]:
@@ -274,6 +275,13 @@ class QdrantLocalVectorStore:
                             match=models.MatchAny(any=clean_at),
                         )
                     )
+            if record_type:
+                must_conditions.append(
+                    models.FieldCondition(
+                        key="record_type",
+                        match=models.MatchValue(value=record_type),
+                    )
+                )
 
             query_filter = models.Filter(must=must_conditions) if must_conditions else None
             response = client.query_points(

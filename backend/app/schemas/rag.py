@@ -39,6 +39,9 @@ class CitationSummaryResponse(BaseModel):
     source_id: UUID | None = None
     chunk_id: UUID | None = None
     visual_asset_id: UUID | None = None
+    structured_table_id: UUID | None = None
+    structured_query_run_id: UUID | None = None
+    cell_references: list[dict[str, Any]] | None = None
     filename: str
     content_generation: int
     index_generation: int
@@ -86,6 +89,8 @@ class ChatRequest(BaseModel):
     allow_external_generation: bool = False
     include_visual_evidence: bool = True
     allow_external_visual_generation: bool = False
+    include_structured_evidence: bool = True
+    allow_external_structured_generation: bool = False
     top_k: int = Field(default=5, ge=1, le=50)
 
 
@@ -107,6 +112,10 @@ class ChatResponse(BaseModel):
     external_visual_authorized: bool = False
     visual_evidence_count: int = 0
     external_image_payload_bytes: int = 0
+    external_structured_authorized: bool = False
+    structured_evidence_count: int = 0
+    external_structured_payload_bytes: int = 0
+    analytical_query_run_id: UUID | None = None
     external_transmission_status: str = "NOT_AUTHORIZED"
     external_attempts_count: int = 0
     external_retries_count: int = 0

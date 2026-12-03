@@ -155,9 +155,7 @@ class PdfDocumentProcessor(BaseDocumentProcessor):
             )
         elif ocr_pages:
             completeness = "PARTIAL"
-            warnings.append(
-                f"Mixed PDF: {len(ocr_pages)} page(s) require OCR ({ocr_pages[:10]})."
-            )
+            warnings.append(f"Mixed PDF: {len(ocr_pages)} page(s) require OCR ({ocr_pages[:10]}).")
         else:
             completeness = "COMPLETE"
 

@@ -59,9 +59,7 @@ def recover_interrupted_jobs(
         orphaned = list(
             session.scalars(
                 select(Source).where(
-                    Source.status.in_(
-                        (SourceStatus.QUEUED.value, SourceStatus.PROCESSING.value)
-                    )
+                    Source.status.in_((SourceStatus.QUEUED.value, SourceStatus.PROCESSING.value))
                 )
             ).all()
         )
@@ -101,9 +99,7 @@ def recover_interrupted_jobs(
 
     if settings is not None and vector_store is not None:
         try:
-            VectorReconciliationService(settings, target_db, vector_store).reconcile(
-                dry_run=False
-            )
+            VectorReconciliationService(settings, target_db, vector_store).reconcile(dry_run=False)
         except Exception as exc:
             logger.warning(
                 "Startup vector reconciliation skipped or failed",

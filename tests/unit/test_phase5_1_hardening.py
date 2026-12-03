@@ -207,8 +207,7 @@ def test_gemini_retries_consume_rpm_quota_and_track_transmission(
         p_to.generate(req)
     assert to_exc.value.details["attempts_made"] == 1
     assert (
-        to_exc.value.details["transmission_status"]
-        == TransmissionStatus.TRANSMISSION_UNKNOWN.value
+        to_exc.value.details["transmission_status"] == TransmissionStatus.TRANSMISSION_UNKNOWN.value
     )
 
 
@@ -222,9 +221,7 @@ def test_grounding_validator_sentence_coverage_strictness() -> None:
         answer="Helios-9 orbits at 420 km [E1]. It also weighs 1200 kilograms in total.",
         claims=[StructuredClaim(text="Orbits at 420 km.", evidence_ids=["E1"])],
     )
-    res_mixed = validator.validate(
-        payload=mixed, evidence_map=ev_map, knowledge_base_id="kb-1"
-    )
+    res_mixed = validator.validate(payload=mixed, evidence_map=ev_map, knowledge_base_id="kb-1")
     assert res_mixed.status == GroundingStatus.PARTIALLY_SUPPORTED
 
     # Multi-sentence verbatim excerpt block prefixed `[E1] (spec.md)` validates structurally

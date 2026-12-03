@@ -121,9 +121,7 @@ class VisualAssetRepository:
             VisualVectorReference.index_status.in_(("PENDING", "PUBLISHED")),
         )
         if exclude_generation is not None:
-            stmt = stmt.where(
-                VisualVectorReference.visual_index_generation != exclude_generation
-            )
+            stmt = stmt.where(VisualVectorReference.visual_index_generation != exclude_generation)
         rows = list(session.scalars(stmt).all())
         point_ids: list[str] = []
         for r in rows:

@@ -101,12 +101,8 @@ class ImagePreprocessor:
         deriv_img = self.resize_bounded(rgb_img, self._settings.visual_derivative_max_side)
         thumb_img = self.resize_bounded(rgb_img, self._settings.visual_thumbnail_max_side)
 
-        deriv_rel = (
-            f"processed/visual/derivatives/{knowledge_base_id}/{source_id}/{asset_id}.png"
-        )
-        thumb_rel = (
-            f"processed/visual/thumbnails/{knowledge_base_id}/{source_id}/{asset_id}.png"
-        )
+        deriv_rel = f"processed/visual/derivatives/{knowledge_base_id}/{source_id}/{asset_id}.png"
+        thumb_rel = f"processed/visual/thumbnails/{knowledge_base_id}/{source_id}/{asset_id}.png"
         deriv_abs = (
             self._settings.resolved_processed_dir
             / "visual"

@@ -42,3 +42,13 @@ erDiagram
 16. **`visual_assets`**: Tracks standalone and PDF-embedded visual assets (`id`, `knowledge_base_id`, `source_id`, `content_generation`, `asset_type`, `derivative_storage_reference`, `thumbnail_storage_reference`, `image_hash`, `perceptual_hash`, `width`, `height`, `page_number`, `bounding_box_json`, `coordinate_space`, `processing_status`).
 17. **`ocr_results`**: Stores Tesseract OCR outputs, engine version, heuristic `mean_confidence`, word bounding boxes (`word_boxes_json`), preprocessing parameters, linked `visual_asset_id` & `content_unit_id`.
 18. **`visual_vector_references`**: Tracks 512-d `nexus_visual_v1` Qdrant points mapped to active `VisualAsset` rows (`uq_visual_vec_refs_col_point`).
+
+## Phase 6.1 & Phase 7 Tables (Migrations `0008` & `0009`)
+
+19. **`visual_asset_occurrences`**: Separates unique visual derivatives (`visual_assets`) from per-page/bbox occurrence provenance across documents (`uq_visual_occ_asset_src_gen_page_idx`).
+20. **`structured_datasets`**: Source-scoped structured container tracking format, `content_generation`, sheet/table/row totals, and warnings.
+21. **`structured_tables`**: Canonical table metadata, inferred `schema_json`, `profile_summary_json`, `quality_warnings_json`, `vector_point_id`, and `structured_index_generation`.
+22. **`structured_columns`**: Per-column `raw_header`, `canonical_name`, `inferred_type`, `nullable`, `distinct_count`, `null_count`, extrema, `mean_value`, exact `sum_value`, sample values, and quality notes (`uq_structured_col_tbl_idx`).
+23. **`structured_rows`**: Bounded row storage preserving both verbatim `raw_cells_json` and normalized `typed_cells_json` plus deterministic `row_hash` (`uq_structured_row_tbl_idx`).
+24. **`analytical_query_runs`**: Auditable record of each `StructuredQueryPlan`, `validation_status`, `execution_status`, `result_rows_json`, `result_summary_json`, `citation_refs_json`, `row_count_scanned`, and `execution_ms`.
+- Also adds `alembic_version` (`25` total SQLite tables) and extends `citations` (`citation_type`, `structured_table_id`, `analytical_query_run_id`, `cell_references_json`) and `generation_runs` (`external_structured_authorized`, `external_structured_payload_bytes`).

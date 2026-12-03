@@ -120,9 +120,7 @@ class VisualService:
             items = []
             for a in assets:
                 ocr_row = self._ocr_repo.get_for_visual_asset(session, visual_asset_id=a.id)
-                occs = self._visual_repo.list_occurrences_for_asset(
-                    session, visual_asset_id=a.id
-                )
+                occs = self._visual_repo.list_occurrences_for_asset(session, visual_asset_id=a.id)
                 items.append(self._serialize_asset(a, ocr_row, occs))
             return items, total
 
@@ -135,9 +133,7 @@ class VisualService:
                     details={"visual_asset_id": asset_id},
                 )
             ocr_row = self._ocr_repo.get_for_visual_asset(session, visual_asset_id=asset.id)
-            occs = self._visual_repo.list_occurrences_for_asset(
-                session, visual_asset_id=asset.id
-            )
+            occs = self._visual_repo.list_occurrences_for_asset(session, visual_asset_id=asset.id)
             return self._serialize_asset(asset, ocr_row, occs)
 
     def resolve_derivative_file(self, asset_id: str, *, thumbnail: bool = False) -> Path:

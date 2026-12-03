@@ -125,9 +125,7 @@ class PersistentJobQueue:
             session.flush()
             return bool(job.cancellation_requested)
 
-    def mark_completed(
-        self, job_id: str, *, result: dict[str, Any] | None = None
-    ) -> IngestionJob:
+    def mark_completed(self, job_id: str, *, result: dict[str, Any] | None = None) -> IngestionJob:
         with self._db.session_scope() as session:
             job = self._repo.get_by_id(session, job_id)
             if job is None:

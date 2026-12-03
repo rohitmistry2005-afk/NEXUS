@@ -35,9 +35,7 @@ class ContentUnit(Base):
 
     __tablename__ = "content_units"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     source_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("sources.id", ondelete="CASCADE"),

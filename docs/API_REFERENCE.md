@@ -55,3 +55,15 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 - `GET /api/v1/visual-assets/{asset_id}` (`200`) & `GET /api/v1/visual-assets/{asset_id}/image` (`200 image/png`): Serves EXIF-stripped safe derivative or thumbnail (`?thumbnail=true`).
 - `POST /api/v1/search/visual/text` (`200`) & `POST /api/v1/search/visual/image` (`200`, multipart `file`): Cross-modal text-to-image and image-to-image retrieval over `nexus_visual_v1`.
 - `POST /api/v1/search/multimodal` (`200`): Executes MiniLM (`nexus_text_v1`) and CLIP (`nexus_visual_v1`) in separate spaces with separate ranked results.
+
+## Phase 7 Structured Data, Analytics & Table Search Endpoints
+
+- `GET /api/v1/sources/{source_id}/tables` (`200`): Lists paginated `StructuredTable` summaries extracted from CSV, TSV, XLSX, PDF, or DOCX sources.
+- `POST /api/v1/sources/{source_id}/structured-index` (`200`): Explicitly indexes or reindexes extracted tables into `nexus_text_v1` (`record_type="structured_table"`).
+- `GET /api/v1/tables/{table_id}` (`200`): Returns canonical table metadata, inferred schema, and profile summary.
+- `GET /api/v1/tables/{table_id}/rows` (`200`): Paginated verbatim (`raw_cells_json`) and typed (`typed_cells_json`) row inspection (`limit <= 500`).
+- `GET /api/v1/tables/{table_id}/profile` (`200`): Returns column-level distributions (`min`, `max`, `mean`, `sum`, `distinct_count`, `null_count`, `quality_notes`) and table quality warnings.
+- `POST /api/v1/tables/{table_id}/query` (`200`): Validates and executes a `StructuredQueryPlan` or deterministic natural-language question via `AnalyticsEngine` and persists an `AnalyticalQueryRun`.
+- `GET /api/v1/analytics/runs/{run_id}` (`200`): Inspects a persisted `AnalyticalQueryRun` (plan, validation/execution status, rows, summary, `C#` cell references).
+- `POST /api/v1/search/tables` (`200`): Semantic table discovery over `nexus_text_v1` strictly scoped by `knowledge_base_id`.
+- `GET /api/v1/system/structured` (`200`): Reports structured intelligence readiness, configured limits, and table/row counts.

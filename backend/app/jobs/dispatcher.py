@@ -43,11 +43,9 @@ class JobHandler(Protocol):
     is_heavy: bool
     is_storage_intensive: bool
 
-    def timeout_seconds(self, settings: Settings) -> int:
-        ...
+    def timeout_seconds(self, settings: Settings) -> int: ...
 
-    def estimate_peak_storage_bytes(self, payload: dict[str, Any]) -> int:
-        ...
+    def estimate_peak_storage_bytes(self, payload: dict[str, Any]) -> int: ...
 
     def execute(
         self,
@@ -55,8 +53,7 @@ class JobHandler(Protocol):
         ctx: WorkerExecutionContext,
         storage_manager: StorageManager,
         resource_guard: ResourceGuard,
-    ) -> dict[str, Any]:
-        ...
+    ) -> dict[str, Any]: ...
 
 
 class JobHandlerRegistry:
@@ -261,9 +258,7 @@ class JobDispatcher:
                             job.id, reason="Job interrupted by graceful application shutdown."
                         )
                     else:
-                        self._queue.mark_cancelled(
-                            job.id, reason=worker.error or "Job cancelled."
-                        )
+                        self._queue.mark_cancelled(job.id, reason=worker.error or "Job cancelled.")
                 elif worker.state == WorkerState.TIMED_OUT:
                     self._queue.mark_failed(
                         job.id,
@@ -271,8 +266,9 @@ class JobDispatcher:
                         retryable=False,
                     )
                 else:
-                    retryable = bool((job.payload_json or {}).get("retryable", False)) or (
-                        exc_retryable_flag[0]
+                    retryable = (
+                        bool((job.payload_json or {}).get("retryable", False))
+                        or (exc_retryable_flag[0])
                     )
                     self._queue.mark_failed(
                         job.id,

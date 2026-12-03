@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -9,7 +10,7 @@ from backend.app.core.config import Settings
 from backend.app.core.exceptions import CitationValidationError
 from backend.app.providers.contracts import StructuredGenerationPayload
 
-_INLINE_EID_RE = re.compile(r"\[?([EV]\d+)\]?")
+_INLINE_EID_RE = re.compile(r"\[?([EVT]\d+)\]?")
 
 
 class CitationManager:
@@ -39,8 +40,8 @@ class CitationManager:
                     seen.add(eid)
                     cited.append(eid)
 
-        # Also inspect inline [E#] / [V#] tags in answer text
-        for match in re.finditer(r"\[([EV]\d+)\]", payload.answer):
+        # Also inspect inline [E#] / [V#] / [T#] tags in answer text
+        for match in re.finditer(r"\[([EVT]\d+)\]", payload.answer):
             eid = match.group(1).upper()
             if eid not in evidence_map:
                 invalid.append(eid)
@@ -82,8 +83,71 @@ class CitationManager:
                     details={"evidence_id": eid},
                 )
 
-            is_visual = eid.startswith("V") or ev.get("modality") == "visual" or (
-                "visual_asset_id" in ev and "chunk_id" not in ev
+            is_structured = (
+                eid.startswith("T")
+                or ev.get("modality") == "structured"
+                or ("table_id" in ev and "chunk_id" not in ev and "visual_asset_id" not in ev)
+            )
+            if is_structured:
+                tbl_id = str(ev["table_id"])
+                dedup_key = ("structured", str(ev["source_id"]), tbl_id)
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+
+                comp_summary = ev.get("computed_summary") or {}
+                comp_rows = ev.get("computed_rows") or []
+                excerpt_src = (
+                    json.dumps(comp_summary, ensure_ascii=False)
+                    if comp_summary
+                    else str(ev.get("schema_summary") or ev.get("table_name") or "Structured table")
+                )
+                cell_refs = list(ev.get("cell_citations") or [])[:20]
+                location: dict[str, Any] = {
+                    "table_name": ev.get("table_name"),
+                    "sheet_name": ev.get("sheet_name"),
+                    "page_number": ev.get("source_page_number"),
+                    "extraction_method": ev.get("extraction_method"),
+                    "row_count": ev.get("row_count"),
+                    "column_count": ev.get("column_count"),
+                    "computed_rows": comp_rows[:10],
+                    "cell_references": cell_refs,
+                }
+                rows.append(
+                    {
+                        "message_id": message_id,
+                        "conversation_id": conversation_id,
+                        "knowledge_base_id": knowledge_base_id,
+                        "source_id": str(ev["source_id"]),
+                        "chunk_id": None,
+                        "evidence_identifier": eid,
+                        "content_generation": int(ev["content_generation"]),
+                        "index_generation": int(
+                            ev.get("index_generation", ev["content_generation"])
+                        ),
+                        "content_hash": str(ev.get("content_hash") or tbl_id),
+                        "source_filename": str(ev["source_filename"]),
+                        "source_location_json": location,
+                        "content_unit_references_json": [],
+                        "supporting_excerpt": excerpt_src[:max_excerpt],
+                        "similarity_score": float(ev.get("score", 1.0)),
+                        "availability_status": "AVAILABLE",
+                        "modality": "structured",
+                        "visual_asset_id": None,
+                        "structured_table_id": tbl_id,
+                        "structured_query_run_id": ev.get("query_run_id"),
+                        "cell_references_json": cell_refs,
+                        "extraction_method": ev.get("extraction_method"),
+                        "coordinate_space": None,
+                        "model_revision": ev.get("model_revision"),
+                    }
+                )
+                continue
+
+            is_visual = (
+                eid.startswith("V")
+                or ev.get("modality") == "visual"
+                or ("visual_asset_id" in ev and "chunk_id" not in ev)
             )
             if is_visual:
                 asset_id = str(ev["visual_asset_id"])

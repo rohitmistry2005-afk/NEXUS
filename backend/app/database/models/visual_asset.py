@@ -31,9 +31,7 @@ class VisualAsset(Base):
 
     __tablename__ = "visual_assets"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     knowledge_base_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("knowledge_bases.id", ondelete="CASCADE"),
@@ -107,9 +105,7 @@ class VisualVectorReference(Base):
 
     __tablename__ = "visual_vector_references"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     visual_asset_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("visual_assets.id", ondelete="CASCADE"),
@@ -174,9 +170,7 @@ class VisualAssetOccurrence(Base):
 
     __tablename__ = "visual_asset_occurrences"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     visual_asset_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("visual_assets.id", ondelete="CASCADE"),
@@ -205,9 +199,7 @@ class VisualAssetOccurrence(Base):
     bounding_box_json: Mapped[list[float] | dict[str, Any] | None] = mapped_column(
         JSON, nullable=True
     )
-    coordinate_space: Mapped[str] = mapped_column(
-        String(32), nullable=False, default="PDF_POINTS"
-    )
+    coordinate_space: Mapped[str] = mapped_column(String(32), nullable=False, default="PDF_POINTS")
     nearby_text: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     extraction_method: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(

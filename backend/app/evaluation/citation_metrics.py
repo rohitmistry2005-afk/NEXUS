@@ -18,9 +18,7 @@ def extract_cited_evidence_ids(answer_text: str) -> list[str]:
     return ordered
 
 
-def compute_citation_validity_rate(
-    cited_ids: list[str], valid_evidence_ids: set[str]
-) -> float:
+def compute_citation_validity_rate(cited_ids: list[str], valid_evidence_ids: set[str]) -> float:
     """Fraction of cited evidence markers that resolve to valid retrieved evidence."""
     if not cited_ids:
         return 1.0
@@ -28,9 +26,7 @@ def compute_citation_validity_rate(
     return round(valid / len(cited_ids), 4)
 
 
-def compute_citation_coverage(
-    answer_text: str, valid_evidence_ids: set[str]
-) -> float:
+def compute_citation_coverage(answer_text: str, valid_evidence_ids: set[str]) -> float:
     """Fraction of substantive answer sentences containing at least one valid [En] marker."""
     if not answer_text or not answer_text.strip():
         return 0.0

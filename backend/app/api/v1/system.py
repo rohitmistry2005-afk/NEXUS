@@ -57,3 +57,10 @@ def get_ocr_diagnostics(
     system_service: SystemService = Depends(get_system_service),
 ) -> dict[str, object]:
     return system_service.get_ocr_diagnostics()
+
+
+@router.get("/structured")
+def get_structured_diagnostics(
+    system_service: SystemService = Depends(get_system_service),
+) -> dict[str, object]:
+    return system_service.get_structured_diagnostics()

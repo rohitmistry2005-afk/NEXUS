@@ -117,9 +117,7 @@ class JobRepository:
 
     def count_running(self, session: Session) -> int:
         stmt = (
-            select(func.count())
-            .select_from(IngestionJob)
-            .where(IngestionJob.status == "RUNNING")
+            select(func.count()).select_from(IngestionJob).where(IngestionJob.status == "RUNNING")
         )
         return int(session.scalar(stmt) or 0)
 
@@ -131,9 +129,7 @@ class JobRepository:
         )
         return list(session.scalars(stmt).all())
 
-    def claim_next_queued_job(
-        self, session: Session, *, worker_id: str
-    ) -> IngestionJob | None:
+    def claim_next_queued_job(self, session: Session, *, worker_id: str) -> IngestionJob | None:
         """Atomically claim the highest-priority oldest QUEUED job (FIFO within priority)."""
         candidate_id = session.scalar(
             select(IngestionJob.id)
@@ -170,12 +166,9 @@ class JobRepository:
         return session.get(IngestionJob, candidate_id)
 
     def delete_terminal_for_source(self, session: Session, source_id: str) -> int:
-        stmt = (
-            select(IngestionJob)
-            .where(
-                IngestionJob.source_id == source_id,
-                IngestionJob.status.notin_(ACTIVE_JOB_STATUSES),
-            )
+        stmt = select(IngestionJob).where(
+            IngestionJob.source_id == source_id,
+            IngestionJob.status.notin_(ACTIVE_JOB_STATUSES),
         )
         jobs = list(session.scalars(stmt).all())
         for job in jobs:
@@ -184,12 +177,9 @@ class JobRepository:
         return len(jobs)
 
     def delete_terminal_for_kb(self, session: Session, knowledge_base_id: str) -> int:
-        stmt = (
-            select(IngestionJob)
-            .where(
-                IngestionJob.knowledge_base_id == knowledge_base_id,
-                IngestionJob.status.notin_(ACTIVE_JOB_STATUSES),
-            )
+        stmt = select(IngestionJob).where(
+            IngestionJob.knowledge_base_id == knowledge_base_id,
+            IngestionJob.status.notin_(ACTIVE_JOB_STATUSES),
         )
         jobs = list(session.scalars(stmt).all())
         for job in jobs:

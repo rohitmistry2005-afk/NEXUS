@@ -97,9 +97,7 @@ def main() -> int:
         ]
 
         with TestClient(app) as client:
-            kb_id = client.post("/api/v1/knowledge-bases", json={"name": "vis_verify"}).json()[
-                "id"
-            ]
+            kb_id = client.post("/api/v1/knowledge-bases", json={"name": "vis_verify"}).json()["id"]
             ids = {}
             for name, payload in fixtures:
                 up = client.post(

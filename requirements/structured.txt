@@ -1,0 +1,3 @@
+# Phase 7 structured data & XML-safe spreadsheet parsing dependencies
+openpyxl==3.1.5
+defusedxml==0.7.1

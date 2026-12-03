@@ -151,9 +151,7 @@ class VisualRetriever:
                     filtered += 1
                     continue
 
-                ocr_row = self._ocr_repo.get_for_visual_asset(
-                    session, visual_asset_id=asset.id
-                )
+                ocr_row = self._ocr_repo.get_for_visual_asset(session, visual_asset_id=asset.id)
                 occs = self._visual_repo.list_occurrences_for_asset(
                     session, visual_asset_id=asset.id
                 )

@@ -25,6 +25,11 @@ _MULTIMODAL_POLICY_ADDENDUM = (
     "claims explicitly using ONLY those [V#] identifiers alongside any [E#] text citations."
 )
 
+_STRUCTURED_POLICY_ADDENDUM = (
+    "\n8. When computed structured table analytics ([T1], [T2], ...) are provided, state "
+    "exact computed numbers without modifying arithmetic results and cite with [T#]."
+)
+
 
 class PromptManager:
     """Manages immutable versioned system prompts for grounded generation."""
@@ -33,7 +38,12 @@ class PromptManager:
     def template_version(self) -> str:
         return PROMPT_TEMPLATE_VERSION
 
-    def get_system_instructions(self, *, include_visual: bool = False) -> str:
+    def get_system_instructions(
+        self, *, include_visual: bool = False, include_structured: bool = False
+    ) -> str:
+        out = _SYSTEM_POLICY
         if include_visual:
-            return _SYSTEM_POLICY + _MULTIMODAL_POLICY_ADDENDUM
-        return _SYSTEM_POLICY
+            out += _MULTIMODAL_POLICY_ADDENDUM
+        if include_structured:
+            out += _STRUCTURED_POLICY_ADDENDUM
+        return out

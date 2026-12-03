@@ -435,9 +435,7 @@ class PdfVisualExtractor:
                         nearby_text=page_text,
                     )
                     warn_tuple = (
-                        (str(render_meta["warning"]),)
-                        if render_meta.get("warning")
-                        else ()
+                        (str(render_meta["warning"]),) if render_meta.get("warning") else ()
                     )
                     results.append(
                         ExtractedPdfImage(

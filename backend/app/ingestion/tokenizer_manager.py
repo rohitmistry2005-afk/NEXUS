@@ -85,9 +85,7 @@ class TokenizerManager:
                 or prov.get("sha256")
                 or self._settings.expected_tokenizer_sha256
             )
-            expected_rev = str(
-                prov.get("revision") or self._settings.expected_tokenizer_revision
-            )
+            expected_rev = str(prov.get("revision") or self._settings.expected_tokenizer_revision)
             expected_repo = str(prov.get("repo") or self._settings.expected_tokenizer_id)
             expected_size = prov.get("size_bytes")
 

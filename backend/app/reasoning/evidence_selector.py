@@ -143,9 +143,7 @@ class EvidenceSelector:
             # distinctive technical terms, require lexical/numeric alignment to block false hits
             score = float(item.get("score") or 0.0)
             if require_compatibility and len(q_terms) >= 2 and score < 0.52:
-                ev_text_lower = (
-                    f"{item.get('source_filename', '')} {text}".lower()
-                )
+                ev_text_lower = f"{item.get('source_filename', '')} {text}".lower()
                 ev_terms = _distinctive_terms(ev_text_lower)
                 ev_digits = set(re.findall(r"\d+", ev_text_lower))
                 term_hits = len(q_terms & ev_terms)

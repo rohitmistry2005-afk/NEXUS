@@ -83,11 +83,7 @@ def compute_abstention_metrics(
     tn = sum(1 for exp, pred in outcomes if (not exp) and (not pred))
     precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
-    f1 = (
-        2 * precision * recall / (precision + recall)
-        if (precision + recall) > 0
-        else 0.0
-    )
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
     return {
         "true_abstentions": tp,
         "false_abstentions": fp,

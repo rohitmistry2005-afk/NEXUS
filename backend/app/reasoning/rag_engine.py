@@ -12,6 +12,7 @@ from backend.app.core.exceptions import (
     CitationValidationError,
     ContextBudgetExceededError,
     ExternalGenerationNotAuthorizedError,
+    ExternalStructuredNotAuthorizedError,
     ExternalVisualNotAuthorizedError,
     GenerationCancelledError,
     GenerationProviderUnavailableError,
@@ -20,6 +21,8 @@ from backend.app.core.exceptions import (
     NexusError,
 )
 from backend.app.core.privacy import PrivacyDecision, PrivacyGate, TransmissionStatus
+from backend.app.database.models.source import Source
+from backend.app.database.repositories.structured_repository import StructuredRepository
 from backend.app.database.session import DatabaseManager
 from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.contracts import (
@@ -40,6 +43,10 @@ from backend.app.reasoning.grounding_validator import (
 from backend.app.reasoning.prompt_manager import PromptManager
 from backend.app.reasoning.query_processor import QueryProcessor
 from backend.app.services.search_service import SearchService
+from backend.app.structured.analytics_engine import AnalyticsEngine
+from backend.app.structured.numerical_validator import NumericalValidator
+from backend.app.structured.query_planner import QueryPlanner
+from backend.app.structured.table_representation import build_table_semantic_summary
 
 _TRANSMISSION_OCCURRED_STATES = frozenset(
     {
@@ -84,6 +91,10 @@ class RAGPipelineOutcome:
     external_visual_authorized: bool = False
     visual_evidence_count: int = 0
     external_image_payload_bytes: int = 0
+    external_structured_authorized: bool = False
+    structured_evidence_count: int = 0
+    external_structured_payload_bytes: int = 0
+    analytical_query_run_id: str | None = None
 
 
 def _check_cancelled(cancel_event: threading.Event | None, stage: str) -> None:
@@ -160,6 +171,8 @@ class RAGEngine:
         allow_external_generation: bool = False,
         include_visual_evidence: bool = True,
         allow_external_visual_generation: bool = False,
+        include_structured_evidence: bool = True,
+        allow_external_structured_generation: bool = False,
         top_k: int | None = None,
         correlation_id: str | None = None,
         cancel_event: threading.Event | None = None,
@@ -198,6 +211,13 @@ class RAGEngine:
                 request_allows_external_visual=True,
                 visual_evidences_count=0,
                 total_image_payload_bytes=0,
+            )
+        if allow_external_structured_generation:
+            self._privacy.evaluate_external_structured_request(
+                requested_provider=requested_provider,
+                request_allows_external=allow_external_generation,
+                request_allows_external_structured=True,
+                structured_payload_bytes=0,
             )
         initial_tx_status = (
             TransmissionStatus.AUTHORIZED_NOT_ATTEMPTED.value
@@ -277,10 +297,18 @@ class RAGEngine:
         )
         warnings.extend(sel.warnings)
 
-        if not sel.selected and not visual_candidates:
-            filtered_total = (
-                int(search_res["filtered_stale_or_orphaned"]) + filtered_visual_count
+        # 4.5 Structured table lookup & deterministic analytics (Phase 7)
+        structured_candidates: list[dict[str, Any]] = []
+        primary_query_run_id: str | None = None
+        if include_structured_evidence and self._settings.structured_enabled:
+            structured_candidates, primary_query_run_id = self._retrieve_and_execute_structured(
+                knowledge_base_id=knowledge_base_id,
+                source_ids=source_ids,
+                question=prepared.original_question,
             )
+
+        if not sel.selected and not visual_candidates and not structured_candidates:
+            filtered_total = int(search_res["filtered_stale_or_orphaned"]) + filtered_visual_count
             abst = self._abstention.build_retrieval_abstention(
                 knowledge_base_id=knowledge_base_id,
                 filtered_stale_count=filtered_total,
@@ -317,15 +345,20 @@ class RAGEngine:
                 abstention_reason=abst.reason_code.value,
             )
 
-        # 5. Construct strict budgeted context (text + optional visual assets)
+        # 5. Construct strict budgeted context (text + optional visual + structured)
         has_visual = bool(visual_candidates)
-        system_instructions = self._prompts.get_system_instructions(include_visual=has_visual)
+        has_structured = bool(structured_candidates)
+        system_instructions = self._prompts.get_system_instructions(
+            include_visual=has_visual,
+            include_structured=has_structured,
+        )
         built = self._context_builder.build(
             question=prepared.original_question,
             selected_candidates=sel.selected,
             recent_messages=recent_messages or [],
             system_instructions=system_instructions,
             selected_visual_candidates=visual_candidates,
+            selected_structured_candidates=structured_candidates,
         )
         warnings.extend(built.warnings)
         _check_cancelled(cancel_event, "context_ready")
@@ -377,6 +410,34 @@ class RAGEngine:
                     "allow_external_visual_generation=false."
                 )
 
+        # Enforce strict privacy boundary for outbound structured table summaries/results
+        send_structured_external = False
+        active_structured_evidences = list(built.structured_evidences)
+        if requested_provider != "local" and active_structured_evidences:
+            if allow_external_structured_generation:
+                send_structured_external = self._privacy.evaluate_external_structured_request(
+                    requested_provider=requested_provider,
+                    request_allows_external=allow_external_generation,
+                    request_allows_external_structured=True,
+                    structured_payload_bytes=built.structured_payload_bytes,
+                )
+            elif not built.evidences and not (active_visual_evidences and send_visual_external):
+                raise ExternalStructuredNotAuthorizedError(
+                    "External structured table generation requires explicit opt-in "
+                    "(NEXUS_ALLOW_EXTERNAL_STRUCTURED_GENERATION=true and "
+                    "allow_external_structured_generation=true).",
+                    details={
+                        "provider": requested_provider,
+                        "structured_evidences": len(active_structured_evidences),
+                    },
+                )
+            else:
+                active_structured_evidences = []
+                warnings.append(
+                    "Structured table analytics were excluded from external provider payload "
+                    "because allow_external_structured_generation=false."
+                )
+
         # 6. Execute generation via provider abstraction with truthful transmission audit
         provider = self._providers.get(requested_provider)
         gen_req = GenerationRequest(
@@ -395,6 +456,12 @@ class RAGEngine:
                 else []
             ),
             allow_external_visual=send_visual_external,
+            structured_evidences=(
+                active_structured_evidences
+                if (not provider.is_external or send_structured_external)
+                else []
+            ),
+            allow_external_structured=send_structured_external,
         )
 
         _check_cancelled(cancel_event, "pre_generation")
@@ -424,6 +491,7 @@ class RAGEngine:
             GenerationCancelledError,
             ExternalGenerationNotAuthorizedError,
             ExternalVisualNotAuthorizedError,
+            ExternalStructuredNotAuthorizedError,
             ContextBudgetExceededError,
         ):
             raise
@@ -463,16 +531,14 @@ class RAGEngine:
             progress_cb("VALIDATING", {"provider": gen_resp.provider})
 
         # 7. Validate structured response + citations (at most 1 bounded repair if invalid)
-        outcome_payload, grounding_res, cited_ids, gen_resp, repair_meta = (
-            self._validate_or_repair(
-                gen_req=gen_req,
-                gen_resp=gen_resp,
-                built=built,
-                knowledge_base_id=knowledge_base_id,
-                provider_used=gen_resp.provider,
-                cancel_event=cancel_event,
-                warnings=warnings,
-            )
+        outcome_payload, grounding_res, cited_ids, gen_resp, repair_meta = self._validate_or_repair(
+            gen_req=gen_req,
+            gen_resp=gen_resp,
+            built=built,
+            knowledge_base_id=knowledge_base_id,
+            provider_used=gen_resp.provider,
+            cancel_event=cancel_event,
+            warnings=warnings,
         )
         _check_cancelled(cancel_event, "post_validation")
 
@@ -531,6 +597,20 @@ class RAGEngine:
         visual_tx_bytes = (
             built.visual_payload_bytes if (external_transmitted and send_visual_external) else 0
         )
+        struct_tx_bytes = (
+            built.structured_payload_bytes
+            if (external_transmitted and send_structured_external)
+            else 0
+        )
+        if active_structured_evidences:
+            for se in active_structured_evidences:
+                if se.computed_summary or se.computed_rows:
+                    num_check = NumericalValidator.verify_answer_numbers(
+                        answer=outcome_payload.answer,
+                        result_summary=se.computed_summary,
+                        result_rows=se.computed_rows,
+                    )
+                    warnings.extend(num_check.warnings)
 
         if grounding_res.status in (
             GroundingStatus.INVALID_CITATIONS,
@@ -615,6 +695,10 @@ class RAGEngine:
             external_visual_authorized=send_visual_external,
             visual_evidence_count=len(built.visual_evidences),
             external_image_payload_bytes=visual_tx_bytes,
+            external_structured_authorized=send_structured_external,
+            structured_evidence_count=len(built.structured_evidences),
+            external_structured_payload_bytes=struct_tx_bytes,
+            analytical_query_run_id=primary_query_run_id,
         )
 
     def _validate_or_repair(
@@ -650,10 +734,14 @@ class RAGEngine:
             "retries": 0,
             "transmission_status": None,
         }
-        if grounding_res.status in (
-            GroundingStatus.INVALID_CITATIONS,
-            GroundingStatus.VALIDATION_FAILED,
-        ) and provider_used != "local":
+        if (
+            grounding_res.status
+            in (
+                GroundingStatus.INVALID_CITATIONS,
+                GroundingStatus.VALIDATION_FAILED,
+            )
+            and provider_used != "local"
+        ):
             _check_cancelled(cancel_event, "pre_repair")
             warnings.append("Retried external generation once due to invalid/missing citations.")
             try:
@@ -705,3 +793,188 @@ class RAGEngine:
                 )
 
         return payload, grounding_res, cited_ids, gen_resp, repair_meta
+
+    def _retrieve_and_execute_structured(
+        self,
+        *,
+        knowledge_base_id: str,
+        source_ids: list[str] | None,
+        question: str,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Discover matching KB tables, plan analytics, & persist AnalyticalQueryRun."""
+        repo = StructuredRepository()
+        planner = QueryPlanner()
+        analytics = AnalyticsEngine(self._settings)
+
+        with self._db.session_scope() as session:
+            tables = repo.list_tables_for_kb(
+                session, knowledge_base_id=knowledge_base_id, source_ids=source_ids, limit=40
+            )
+            if not tables:
+                return [], None
+
+            q_low = question.lower()
+            q_tokens = {
+                tok for tok in q_low.replace("_", " ").replace("-", " ").split() if len(tok) >= 2
+            }
+            analytical_cues = {
+                "sum",
+                "total",
+                "average",
+                "avg",
+                "mean",
+                "min",
+                "max",
+                "highest",
+                "lowest",
+                "top",
+                "count",
+                "how",
+                "compare",
+                "difference",
+                "profile",
+                "revenue",
+                "amount",
+                "price",
+                "sales",
+                "table",
+                "sheet",
+                "row",
+                "rows",
+                "column",
+                "units",
+                "budget",
+            }
+            has_analytical_intent = bool(q_tokens & analytical_cues)
+
+            scored: list[tuple[float, Any, str]] = []
+            for tbl in tables:
+                src = session.get(Source, tbl.source_id)
+                if src is None or tbl.content_generation != src.content_generation:
+                    continue
+                schema_cols = list(tbl.schema_json or [])
+                header_tokens = {
+                    tok
+                    for c in schema_cols
+                    for tok in (
+                        f"{c.get('raw_header', '')} {c.get('canonical_name', '')}".lower()
+                        .replace("_", " ")
+                        .split()
+                    )
+                    if len(tok) >= 2
+                }
+                name_tokens = {
+                    tok
+                    for tok in f"{tbl.table_name} {src.original_filename}".lower()
+                    .replace("_", " ")
+                    .replace(".", " ")
+                    .split()
+                    if len(tok) >= 2
+                }
+                overlap = len(q_tokens & (header_tokens | name_tokens))
+                sample_hits = 0
+                for c in schema_cols:
+                    for sv in c.get("sample_values") or []:
+                        sv_s = str(sv).strip().lower()
+                        if len(sv_s) >= 2 and sv_s in q_low:
+                            sample_hits += 1
+                score_val = float(overlap * 2 + sample_hits * 3)
+                if overlap > 0 or sample_hits > 0 or (has_analytical_intent and len(tables) == 1):
+                    scored.append((max(0.1, score_val), tbl, src.original_filename))
+
+            if not scored:
+                return [], None
+
+            scored.sort(key=lambda item: item[0], reverse=True)
+            selected_out: list[dict[str, Any]] = []
+            primary_run_id: str | None = None
+
+            for raw_score, tbl, src_filename in scored[
+                : self._settings.structured_max_tables_in_rag
+            ]:
+                rows_objs, _ = repo.list_rows_for_table(
+                    session,
+                    table_id=tbl.id,
+                    limit=self._settings.structured_max_scan_rows,
+                )
+                rows_data = [
+                    {
+                        "row_index": r.row_index,
+                        "raw_cells": r.raw_cells_json,
+                        "typed_cells": r.typed_cells_json,
+                    }
+                    for r in rows_objs
+                ]
+                schema_cols = list(tbl.schema_json or [])
+                plan = planner.plan_deterministic(
+                    question=question,
+                    table_id=tbl.id,
+                    schema_columns=schema_cols,
+                    sample_rows=rows_data[:10],
+                )
+                exec_res = analytics.execute(
+                    plan=plan,
+                    table_meta={
+                        "table_name": tbl.table_name,
+                        "profile_summary": tbl.profile_summary_json or {},
+                    },
+                    schema_columns=schema_cols,
+                    rows=rows_data,
+                )
+                qrun = repo.create_query_run(
+                    session,
+                    knowledge_base_id=knowledge_base_id,
+                    table_id=tbl.id,
+                    question=question,
+                    planner_mode="deterministic_rag",
+                    query_plan_json=exec_res.validated_plan.model_dump(),
+                    validation_status="VALIDATED",
+                    execution_status="COMPLETED",
+                    result_rows_json=exec_res.result_rows,
+                    result_summary_json=exec_res.result_summary,
+                    citation_refs_json=exec_res.cell_citations,
+                    row_count_scanned=exec_res.row_count_scanned,
+                    execution_ms=exec_res.execution_ms,
+                )
+                if primary_run_id is None:
+                    primary_run_id = qrun.id
+
+                summary_text = build_table_semantic_summary(
+                    table_name=tbl.table_name,
+                    source_filename=src_filename,
+                    sheet_name=tbl.sheet_name,
+                    page_number=tbl.source_page_number,
+                    row_count=tbl.row_count,
+                    columns=schema_cols,
+                    sample_rows=rows_data[: self._settings.structured_max_sample_rows_in_rag],
+                    title_caption=tbl.title_caption,
+                )
+                selected_out.append(
+                    {
+                        "table_id": tbl.id,
+                        "source_id": tbl.source_id,
+                        "knowledge_base_id": tbl.knowledge_base_id,
+                        "source_filename": src_filename,
+                        "table_name": tbl.table_name,
+                        "sheet_name": tbl.sheet_name,
+                        "source_page_number": tbl.source_page_number,
+                        "extraction_method": tbl.extraction_method,
+                        "content_generation": tbl.content_generation,
+                        "index_generation": tbl.structured_index_generation
+                        or tbl.content_generation,
+                        "row_count": tbl.row_count,
+                        "column_count": tbl.column_count,
+                        "score": round(min(1.0, 0.5 + raw_score * 0.05), 4),
+                        "schema_summary": summary_text,
+                        "sample_rows": [
+                            r["raw_cells"]
+                            for r in rows_data[: self._settings.structured_max_sample_rows_in_rag]
+                        ],
+                        "query_run_id": qrun.id,
+                        "query_plan": exec_res.validated_plan.model_dump(),
+                        "computed_summary": exec_res.result_summary,
+                        "computed_rows": exec_res.result_rows,
+                        "cell_citations": exec_res.cell_citations,
+                    }
+                )
+            return selected_out, primary_run_id

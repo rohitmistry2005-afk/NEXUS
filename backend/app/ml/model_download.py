@@ -58,17 +58,13 @@ class ModelVerificationResult:
 def get_embedding_model_dir(settings: Settings) -> Path:
     """Return project-scoped directory for the configured embedding model."""
     return (
-        settings.resolved_model_cache_dir
-        / "embeddings"
-        / settings.embedding_model_name
+        settings.resolved_model_cache_dir / "embeddings" / settings.embedding_model_name
     ).resolve()
 
 
 def _verify_existing_tokenizer(settings: Settings) -> Path:
     tokenizer_path = (
-        settings.resolved_tokenizer_dir
-        / settings.embedding_model_name
-        / "tokenizer.json"
+        settings.resolved_tokenizer_dir / settings.embedding_model_name / "tokenizer.json"
     ).resolve()
     if not tokenizer_path.is_file():
         raise EmbeddingModelUnavailableError(
@@ -317,11 +313,7 @@ REQUIRED_CLIP_FILES = (
 
 def get_visual_model_dir(settings: Settings) -> Path:
     """Return project-scoped directory for the configured visual CLIP model."""
-    return (
-        settings.resolved_model_cache_dir
-        / "vision"
-        / settings.clip_model_name
-    ).resolve()
+    return (settings.resolved_model_cache_dir / "vision" / settings.clip_model_name).resolve()
 
 
 def download_visual_model(

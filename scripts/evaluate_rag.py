@@ -406,12 +406,10 @@ def main() -> int:
         app = create_app(cfg, probe=_EvalProbe())
         with TestClient(app) as client:
             client.post(f"/api/v1/system/models/{cfg.embedding_model_name}/warmup")
-            kb_main = client.post(
-                "/api/v1/knowledge-bases", json={"name": "eval-main"}
-            ).json()["id"]
-            kb_sec = client.post(
-                "/api/v1/knowledge-bases", json={"name": "eval-sec"}
-            ).json()["id"]
+            kb_main = client.post("/api/v1/knowledge-bases", json={"name": "eval-main"}).json()[
+                "id"
+            ]
+            kb_sec = client.post("/api/v1/knowledge-bases", json={"name": "eval-sec"}).json()["id"]
 
             for fname, body in _PRIMARY_DOCS:
                 up = client.post(

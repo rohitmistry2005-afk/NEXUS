@@ -73,9 +73,7 @@ def validate_live_gemini_visual_outcome(
             f"Expected real 'gemini' provider (fallback rejected), got {gem_body.get('provider')!r}"
         )
     if gem_body.get("model") != expected_model:
-        raise AssertionError(
-            f"Expected model {expected_model!r}, got {gem_body.get('model')!r}"
-        )
+        raise AssertionError(f"Expected model {expected_model!r}, got {gem_body.get('model')!r}")
     if gem_body.get("generation_mode") != "multimodal_grounded_llm":
         raise AssertionError(
             "Expected generation_mode='multimodal_grounded_llm', "
@@ -170,9 +168,11 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.get("NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION", "").strip().lower() == "true"
         and os.environ.get("NEXUS_ALLOW_EXTERNAL_GENERATION", "").strip().lower() == "true"
     )
-    want_live_gemini = bool(args.live_gemini or env_flag or (
-        env_cfg.allow_external_generation and env_cfg.allow_external_visual_generation
-    ))
+    want_live_gemini = bool(
+        args.live_gemini
+        or env_flag
+        or (env_cfg.allow_external_generation and env_cfg.allow_external_visual_generation)
+    )
     if want_live_gemini and not gem_key:
         raise RuntimeError(
             "Live Gemini visual verification requested, but GEMINI_API_KEY is missing."
@@ -298,9 +298,7 @@ def main(argv: list[str] | None = None) -> int:
                 conv_id = gem_body["conversation_id"]
                 msgs = client.get(f"/api/v1/conversations/{conv_id}/messages").json()["items"]
                 assert len(msgs) >= 2
-                vcits = [
-                    c for c in gem_body["citations"] if c.get("modality") == "visual"
-                ]
+                vcits = [c for c in gem_body["citations"] if c.get("modality") == "visual"]
                 cit_detail = client.get(f"/api/v1/citations/{vcits[0]['citation_id']}")
                 assert cit_detail.status_code == 200
                 assert cit_detail.json()["visual_asset_id"] == asset_id

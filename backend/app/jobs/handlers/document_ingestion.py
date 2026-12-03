@@ -30,6 +30,7 @@ from backend.app.database.repositories.citation_repository import CitationReposi
 from backend.app.database.repositories.content_repository import ContentRepository
 from backend.app.database.repositories.ocr_repository import OCRResultRepository
 from backend.app.database.repositories.source_repository import SourceRepository
+from backend.app.database.repositories.structured_repository import StructuredRepository
 from backend.app.database.repositories.vector_repository import (
     SourceIndexStateRepository,
     VectorReferenceRepository,
@@ -56,6 +57,11 @@ from backend.app.ingestion.processor_registry import (
 from backend.app.ingestion.processors.base import ProcessorContext
 from backend.app.ingestion.text_normalizer import normalize_text
 from backend.app.ingestion.tokenizer_manager import TokenizerManager
+from backend.app.structured.contracts import NormalizedTableBundle
+from backend.app.structured.csv_processor import CsvTableExtractor
+from backend.app.structured.document_table_extractor import DocumentTableExtractor
+from backend.app.structured.excel_processor import ExcelTableExtractor
+from backend.app.structured.table_normalizer import TableNormalizer
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 from backend.app.vector.reconciliation import VectorReconciliationService
 from backend.app.vision.contracts import ExtractedPdfImage, OcrOutput
@@ -158,6 +164,7 @@ class DocumentIngestionJobHandler:
         self._state_repo = SourceIndexStateRepository()
         self._visual_repo = VisualAssetRepository()
         self._ocr_repo = OCRResultRepository()
+        self._structured_repo = StructuredRepository()
 
     def timeout_seconds(self, settings: Settings) -> int:
         return min(
@@ -235,6 +242,7 @@ class DocumentIngestionJobHandler:
                 expected_hash = source.content_hash
                 expected_size = source.file_size_bytes
                 file_ext = source.file_extension
+                source_filename = source.original_filename
                 kb_id = source.knowledge_base_id
 
             file_path = storage_manager.resolve_storage_path("uploads", rel_under_uploads)
@@ -280,6 +288,23 @@ class DocumentIngestionJobHandler:
                             "vision_enabled": self._settings.vision_enabled,
                             "max_image_upload_mb": self._settings.max_image_upload_mb,
                             "max_decoded_pixels": self._settings.max_decoded_pixels,
+                            "structured_enabled": self._settings.structured_enabled,
+                            "structured_max_sheets_per_workbook": (
+                                self._settings.structured_max_sheets_per_workbook
+                            ),
+                            "structured_max_tables_per_source": (
+                                self._settings.structured_max_tables_per_source
+                            ),
+                            "structured_max_columns_per_table": (
+                                self._settings.structured_max_columns_per_table
+                            ),
+                            "structured_max_rows_per_table": (
+                                self._settings.structured_max_rows_per_table
+                            ),
+                            "structured_max_total_rows_per_source": (
+                                self._settings.structured_max_total_rows_per_source
+                            ),
+                            "structured_max_cell_chars": (self._settings.structured_max_cell_chars),
                         },
                     },
                     timeout_seconds=self.timeout_seconds(self._settings),
@@ -343,6 +368,16 @@ class DocumentIngestionJobHandler:
                     cancel_check=ctx.heartbeat,
                 )
 
+            # Stage 2.6: Structured table extraction & normalization (Phase 7)
+            structured_bundles: list[NormalizedTableBundle] = []
+            if self._settings.structured_enabled:
+                structured_bundles = self._extract_structured_tables(
+                    file_path=file_path,
+                    file_ext=file_ext,
+                    source_filename=source_filename,
+                    extraction=extraction,
+                )
+
             # Incremental storage reservation expansion based on actual extracted bytes
             actual_extracted_bytes = sum(
                 len(u.raw_text.encode("utf-8")) + len(u.normalized_text.encode("utf-8"))
@@ -404,6 +439,15 @@ class DocumentIngestionJobHandler:
             with self._db.session_scope() as session:
                 existing_refs = self._vec_repo.list_for_source(session, source_id)
                 stale_point_ids = [r.qdrant_point_id for r in existing_refs if r.qdrant_point_id]
+                old_tbls, _ = self._structured_repo.list_tables_for_source(
+                    session, source_id=source_id, exclude_stale=False, limit=200
+                )
+                for ot in old_tbls:
+                    if ot.vector_point_id and ot.vector_point_id not in stale_point_ids:
+                        stale_point_ids.append(ot.vector_point_id)
+                self._structured_repo.mark_stale_for_source(
+                    session, source_id=source_id, below_generation=target_generation
+                )
                 self._state_repo.mark_invalidated_for_source(session, source_id)
                 if stale_point_ids:
                     self._lifecycle.record_event(
@@ -460,6 +504,16 @@ class DocumentIngestionJobHandler:
                             extracted_images=prepared_pdf_images,
                         )
                     )
+
+                created_structured_tables = self._persist_structured_bundles(
+                    session,
+                    kb_id=kb_id,
+                    source_id=source_id,
+                    source_filename=source_filename,
+                    file_ext=file_ext,
+                    target_generation=target_generation,
+                    bundles=structured_bundles,
+                )
 
                 seq_to_unit_id = self._content_repo.replace_for_source(
                     session, source_id=source_id, units=unit_models
@@ -648,6 +702,7 @@ class DocumentIngestionJobHandler:
                 "chunk_count": len(chunk_models),
                 "visual_asset_count": len(created_visual_assets),
                 "ocr_result_count": len(pending_ocr_records),
+                "structured_table_count": len(created_structured_tables),
                 "warnings": extraction.warnings,
                 "processing_version": PROCESSING_VERSION,
             }
@@ -971,3 +1026,191 @@ class DocumentIngestionJobHandler:
                 )
         except Exception:
             pass
+
+    def _extract_structured_tables(
+        self,
+        *,
+        file_path: Path,
+        file_ext: str,
+        source_filename: str,
+        extraction: ExtractionResult,
+    ) -> list[NormalizedTableBundle]:
+        ext = file_ext.lower()
+        raw_tables = []
+        if ext in (".csv", ".tsv"):
+            raw_tables = [
+                CsvTableExtractor(self._settings).extract(file_path, source_name=source_filename)
+            ]
+        elif ext == ".xlsx":
+            raw_tables = ExcelTableExtractor(self._settings).extract(
+                file_path, source_name=source_filename
+            )
+        elif ext == ".pdf":
+            raw_tables = DocumentTableExtractor(self._settings).extract_pdf_tables(
+                file_path, source_name=source_filename
+            )
+        elif ext == ".docx":
+            raw_tables = DocumentTableExtractor(self._settings).extract_docx_tables(
+                file_path, source_name=source_filename
+            )
+        bundles: list[NormalizedTableBundle] = []
+        for raw_tbl in raw_tables:
+            bundle = TableNormalizer.normalize(raw_tbl)
+            bundles.append(bundle)
+            if ext in (".pdf", ".docx"):
+                for qw in bundle.quality_warnings:
+                    msg = f"Table '{raw_tbl.table_name}': {qw['message']}"
+                    if msg not in extraction.warnings and qw.get("severity") == "WARNING":
+                        extraction.warnings.append(msg)
+        return bundles
+
+    def _persist_structured_bundles(
+        self,
+        session: Any,
+        *,
+        kb_id: str,
+        source_id: str,
+        source_filename: str,
+        file_ext: str,
+        target_generation: int,
+        bundles: list[NormalizedTableBundle],
+    ) -> list[Any]:
+        if not bundles:
+            return []
+        ds_id = str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"nexus:ds:{source_id}:gen:{target_generation}",
+            )
+        )
+        fmt = file_ext.lstrip(".").lower()
+        if fmt in ("pdf", "docx"):
+            fmt = f"{fmt}_table"
+        total_rows = sum(len(b.normalized_rows) for b in bundles)
+        all_ds_warnings = [
+            w["message"]
+            for b in bundles
+            for w in b.quality_warnings
+            if w.get("severity") == "WARNING"
+        ]
+        self._structured_repo.create_dataset(
+            session,
+            id=ds_id,
+            knowledge_base_id=kb_id,
+            source_id=source_id,
+            content_generation=target_generation,
+            dataset_name=source_filename,
+            source_format=fmt,
+            sheet_count=len({b.raw_table.sheet_name or b.raw_table.table_name for b in bundles}),
+            table_count=len(bundles),
+            total_rows=total_rows,
+            warnings_json=all_ds_warnings or None,
+            status="ACTIVE",
+        )
+        created_tables = []
+        for b in bundles:
+            tbl_id = str(
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"nexus:tbl:{source_id}:gen:{target_generation}:{b.raw_table.table_index}:{b.canonical_name}",
+                )
+            )
+            schema_dicts = [
+                {
+                    "column_index": c.column_index,
+                    "raw_header": c.raw_header,
+                    "canonical_name": c.canonical_name,
+                    "inferred_type": c.inferred_type,
+                    "nullable": c.nullable,
+                    "distinct_count": c.distinct_count,
+                    "null_count": c.null_count,
+                    "min_value": c.min_value,
+                    "max_value": c.max_value,
+                    "mean_value": c.mean_value,
+                    "sum_value": c.sum_value,
+                    "sample_values": c.sample_values,
+                    "type_confidence": c.type_confidence,
+                    "quality_notes": c.quality_notes,
+                }
+                for c in b.columns
+            ]
+            tbl_obj = self._structured_repo.create_table(
+                session,
+                id=tbl_id,
+                dataset_id=ds_id,
+                knowledge_base_id=kb_id,
+                source_id=source_id,
+                content_generation=target_generation,
+                table_name=b.raw_table.table_name,
+                canonical_name=b.canonical_name,
+                sheet_name=b.raw_table.sheet_name,
+                table_index=b.raw_table.table_index,
+                source_page_number=b.raw_table.source_page_number,
+                row_count=len(b.normalized_rows),
+                column_count=len(b.columns),
+                header_confidence=b.raw_table.header_confidence,
+                title_caption=b.raw_table.title_caption,
+                schema_json=schema_dicts,
+                profile_summary_json=b.profile_summary,
+                quality_warnings_json=b.quality_warnings or None,
+                extraction_method=b.raw_table.extraction_method,
+                processing_status="EXTRACTED",
+                metadata_json=b.raw_table.metadata,
+            )
+            col_dicts = [
+                {
+                    "id": str(
+                        uuid.uuid5(uuid.NAMESPACE_URL, f"nexus:col:{tbl_id}:{c.column_index}")
+                    ),
+                    "table_id": tbl_id,
+                    "column_index": c.column_index,
+                    "raw_header": c.raw_header,
+                    "canonical_name": c.canonical_name,
+                    "inferred_type": c.inferred_type,
+                    "nullable": c.nullable,
+                    "distinct_count": c.distinct_count,
+                    "null_count": c.null_count,
+                    "min_value": c.min_value,
+                    "max_value": c.max_value,
+                    "mean_value": c.mean_value,
+                    "sum_value": c.sum_value,
+                    "sample_values_json": c.sample_values,
+                    "type_confidence": c.type_confidence,
+                    "quality_notes_json": c.quality_notes or None,
+                }
+                for c in b.columns
+            ]
+            if col_dicts:
+                self._structured_repo.create_columns_batch(session, col_dicts)
+
+            row_dicts = [
+                {
+                    "id": str(
+                        uuid.uuid5(uuid.NAMESPACE_URL, f"nexus:row:{tbl_id}:{nr['row_index']}")
+                    ),
+                    "table_id": tbl_id,
+                    "row_index": nr["row_index"],
+                    "raw_cells_json": nr["raw_cells"],
+                    "typed_cells_json": nr["typed_cells"],
+                    "row_hash": nr["row_hash"],
+                }
+                for nr in b.normalized_rows
+            ]
+            if row_dicts:
+                self._structured_repo.create_rows_batch(session, row_dicts)
+            created_tables.append(tbl_obj)
+
+        self._lifecycle.record_event(
+            session,
+            source_id=source_id,
+            knowledge_base_id=kb_id,
+            content_generation=target_generation,
+            event_type=LifecycleEventType.STRUCTURED_EXTRACTION_COMPLETED,
+            payload={
+                "dataset_id": ds_id,
+                "table_count": len(created_tables),
+                "total_rows": total_rows,
+            },
+            status="COMPLETED",
+        )
+        return created_tables

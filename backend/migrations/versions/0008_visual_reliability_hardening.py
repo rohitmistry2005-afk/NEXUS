@@ -81,17 +81,13 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_visual_asset_occurrences")),
     )
-    op.create_index(
-        "ix_visual_occ_asset", "visual_asset_occurrences", ["visual_asset_id"]
-    )
+    op.create_index("ix_visual_occ_asset", "visual_asset_occurrences", ["visual_asset_id"])
     op.create_index(
         "ix_visual_occ_src_gen",
         "visual_asset_occurrences",
         ["source_id", "content_generation"],
     )
-    op.create_index(
-        "ix_visual_occ_kb", "visual_asset_occurrences", ["knowledge_base_id"]
-    )
+    op.create_index("ix_visual_occ_kb", "visual_asset_occurrences", ["knowledge_base_id"])
 
 
 def downgrade() -> None:
@@ -105,4 +101,3 @@ def downgrade() -> None:
         batch_op.drop_column("thumbnail_sha256")
         batch_op.drop_column("derivative_byte_size")
         batch_op.drop_column("derivative_sha256")
-

@@ -7,7 +7,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 
-from backend.app.api.dependencies import get_search_service
+from backend.app.api.dependencies import get_search_service, get_table_search_service
+from backend.app.retrieval.table_search import TableSearchService
+from backend.app.schemas.structured import TableSearchRequest, TableSearchResponse
 from backend.app.schemas.vector import SemanticSearchRequest, SemanticSearchResponse
 from backend.app.schemas.vision import (
     MultimodalSearchRequest,
@@ -94,3 +96,18 @@ def multimodal_search(
         asset_types=payload.asset_types,
     )
     return MultimodalSearchResponse(**res)
+
+
+@router.post("/tables", response_model=TableSearchResponse)
+def search_structured_tables(
+    payload: TableSearchRequest,
+    table_search_service: TableSearchService = Depends(get_table_search_service),
+) -> TableSearchResponse:
+    res = table_search_service.search_tables(
+        query=payload.query,
+        top_k=payload.top_k,
+        knowledge_base_id=str(payload.knowledge_base_id) if payload.knowledge_base_id else None,
+        source_ids=[str(sid) for sid in payload.source_ids] if payload.source_ids else None,
+        require_kb_scope=payload.require_kb_scope,
+    )
+    return TableSearchResponse(**res)

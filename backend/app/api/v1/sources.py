@@ -12,8 +12,11 @@ from backend.app.api.dependencies import (
     get_ingestion_service,
     get_ocr_service,
     get_source_service,
+    get_structured_service,
+    get_table_search_service,
     get_visual_service,
 )
+from backend.app.retrieval.table_search import TableSearchService
 from backend.app.schemas.chunk import ChunkResponse
 from backend.app.schemas.common import PaginatedResponse
 from backend.app.schemas.content import ContentUnitResponse
@@ -26,6 +29,11 @@ from backend.app.schemas.ingestion import (
 )
 from backend.app.schemas.job import JobResponse
 from backend.app.schemas.source import SourceCreate, SourceResponse
+from backend.app.schemas.structured import (
+    StructuredIndexRequest,
+    StructuredIndexResponse,
+    StructuredTableResponse,
+)
 from backend.app.schemas.vector import (
     EmbedJobResponse,
     EmbedRequest,
@@ -42,6 +50,7 @@ from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.ocr_service import OcrService
 from backend.app.services.source_service import SourceService
+from backend.app.services.structured_service import StructuredService
 from backend.app.services.visual_service import VisualService
 
 router = APIRouter(prefix="/sources", tags=["Sources"])
@@ -365,12 +374,37 @@ def list_source_visual_assets(
     offset: int = Query(default=0, ge=0),
     visual_service: VisualService = Depends(get_visual_service),
 ) -> PaginatedResponse[VisualAssetResponse]:
-    items, total = visual_service.list_for_source(
-        str(source_id), offset=offset, limit=limit
-    )
+    items, total = visual_service.list_for_source(str(source_id), offset=offset, limit=limit)
     return PaginatedResponse(
         items=[VisualAssetResponse(**item) for item in items],
         total=total,
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/{source_id}/tables", response_model=PaginatedResponse[StructuredTableResponse])
+def list_source_tables(
+    source_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    structured_service: StructuredService = Depends(get_structured_service),
+) -> PaginatedResponse[StructuredTableResponse]:
+    items, total = structured_service.list_for_source(str(source_id), offset=offset, limit=limit)
+    return PaginatedResponse(
+        items=[StructuredTableResponse(**item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/{source_id}/structured-index", response_model=StructuredIndexResponse)
+def index_source_structured_tables(
+    source_id: UUID,
+    payload: StructuredIndexRequest | None = None,
+    table_search_service: TableSearchService = Depends(get_table_search_service),
+) -> StructuredIndexResponse:
+    req = payload or StructuredIndexRequest()
+    res = table_search_service.index_source_tables(str(source_id), force_reindex=req.force_reindex)
+    return StructuredIndexResponse(**res)

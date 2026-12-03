@@ -111,9 +111,10 @@ def main() -> int:
     results: dict = {"formats": {}}
 
     try:
-        with tempfile.TemporaryDirectory() as td, httpx.Client(
-            base_url=BASE_URL, timeout=15.0
-        ) as client:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            httpx.Client(base_url=BASE_URL, timeout=15.0) as client,
+        ):
             fixtures = _create_fixtures(Path(td))
 
             # Wait for startup

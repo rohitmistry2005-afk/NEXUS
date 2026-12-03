@@ -119,9 +119,7 @@ class KnowledgeService:
 
         # Delete each dependent source via SourceService so verified physical uploads are removed
         if source_ids and self._storage is not None:
-            src_service = SourceService(
-                self._db, self._storage, vector_store=self._vector_store
-            )
+            src_service = SourceService(self._db, self._storage, vector_store=self._vector_store)
             for sid in source_ids:
                 src_service.delete(sid)
 

@@ -63,9 +63,7 @@ class GenerationRepository:
         session.flush()
         return objs
 
-    def mark_cited_evidences(
-        self, session: Session, run_id: str, cited_ids: set[str]
-    ) -> None:
+    def mark_cited_evidences(self, session: Session, run_id: str, cited_ids: set[str]) -> None:
         if not cited_ids:
             return
         stmt = select(GenerationEvidence).where(
@@ -92,9 +90,7 @@ class GenerationRepository:
         return list(session.scalars(stmt).all())
 
     def summarize_metrics(self, session: Session) -> dict[str, Any]:
-        total_runs = int(
-            session.scalar(select(func.count()).select_from(GenerationRun)) or 0
-        )
+        total_runs = int(session.scalar(select(func.count()).select_from(GenerationRun)) or 0)
         status_rows = session.execute(
             select(GenerationRun.status, func.count(GenerationRun.id)).group_by(
                 GenerationRun.status
@@ -114,9 +110,7 @@ class GenerationRepository:
             )
         ).first()
         avg_lat = (
-            round(float(token_sums[3]), 2)
-            if token_sums and token_sums[3] is not None
-            else None
+            round(float(token_sums[3]), 2) if token_sums and token_sums[3] is not None else None
         )
         return {
             "total_runs": total_runs,

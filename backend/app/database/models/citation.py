@@ -21,9 +21,7 @@ class Citation(Base):
 
     __tablename__ = "citations"
 
-    id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
-    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     message_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("messages.id", ondelete="CASCADE"),
@@ -70,6 +68,18 @@ class Citation(Base):
         nullable=True,
         index=True,
     )
+    structured_table_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("structured_tables.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    structured_query_run_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("analytical_query_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    cell_references_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     extraction_method: Mapped[str | None] = mapped_column(String(64), nullable=True)
     coordinate_space: Mapped[str | None] = mapped_column(String(32), nullable=True)
     model_revision: Mapped[str | None] = mapped_column(String(128), nullable=True)

@@ -92,3 +92,46 @@ class SystemService:
 
     def get_ocr_diagnostics(self) -> dict[str, Any]:
         return TesseractOcrEngine(self._settings).get_availability()
+
+    def get_structured_diagnostics(self) -> dict[str, Any]:
+        import importlib.util
+
+        from sqlalchemy import func, select
+
+        from backend.app.database.models.structured_data import (
+            AnalyticalQueryRun,
+            StructuredDataset,
+            StructuredRow,
+            StructuredTable,
+        )
+
+        with self._db.session_scope() as session:
+            ds_cnt = int(session.scalar(select(func.count()).select_from(StructuredDataset)) or 0)
+            tbl_cnt = int(session.scalar(select(func.count()).select_from(StructuredTable)) or 0)
+            row_cnt = int(session.scalar(select(func.count()).select_from(StructuredRow)) or 0)
+            run_cnt = int(session.scalar(select(func.count()).select_from(AnalyticalQueryRun)) or 0)
+
+        return {
+            "structured_enabled": self._settings.structured_enabled,
+            "allow_external_structured_generation": (
+                self._settings.allow_external_structured_generation
+            ),
+            "openpyxl_available": importlib.util.find_spec("openpyxl") is not None,
+            "defusedxml_available": importlib.util.find_spec("defusedxml") is not None,
+            "limits": {
+                "max_csv_size_mb": self._settings.max_csv_size_mb,
+                "max_xlsx_size_mb": self._settings.max_xlsx_size_mb,
+                "max_sheets_per_workbook": self._settings.structured_max_sheets_per_workbook,
+                "max_tables_per_source": self._settings.structured_max_tables_per_source,
+                "max_columns_per_table": self._settings.structured_max_columns_per_table,
+                "max_rows_per_table": self._settings.structured_max_rows_per_table,
+                "max_scan_rows": self._settings.structured_max_scan_rows,
+                "external_max_payload_bytes": self._settings.structured_external_max_payload_bytes,
+            },
+            "counts": {
+                "datasets": ds_cnt,
+                "tables": tbl_cnt,
+                "rows": row_cnt,
+                "analytical_query_runs": run_cnt,
+            },
+        }

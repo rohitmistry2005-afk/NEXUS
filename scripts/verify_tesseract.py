@@ -71,17 +71,11 @@ def main() -> int:
         timeout=settings.ocr_page_timeout_seconds,
     ).strip()
 
-    install_bytes = sum(
-        f.stat().st_size for f in exe.parent.rglob("*") if f.is_file()
-    )
-    version_line = (
-        ver_proc.stdout.splitlines()[0].strip() if ver_proc.stdout.splitlines() else ""
-    )
+    install_bytes = sum(f.stat().st_size for f in exe.parent.rglob("*") if f.is_file())
+    version_line = ver_proc.stdout.splitlines()[0].strip() if ver_proc.stdout.splitlines() else ""
 
     ok = (
-        ver_proc.returncode == 0
-        and settings.ocr_language in langs
-        and "NEXUS" in extracted.upper()
+        ver_proc.returncode == 0 and settings.ocr_language in langs and "NEXUS" in extracted.upper()
     )
     print(
         json.dumps(

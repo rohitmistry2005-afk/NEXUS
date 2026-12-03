@@ -222,9 +222,7 @@ class MarkdownDocumentProcessor(BaseDocumentProcessor):
         if not units:
             raise EmptyDocumentError("Markdown document contains no extractable content.")
 
-        doc_title = next(
-            (u.normalized_text for u in units if u.unit_type == "heading"), None
-        )
+        doc_title = next((u.normalized_text for u in units if u.unit_type == "heading"), None)
         return ExtractionResult(
             source_id=source_id,
             document_type="markdown",

@@ -11,6 +11,7 @@ from backend.app.core.config import Settings
 from backend.app.core.logging import get_logger
 from backend.app.database.models.chunk import Chunk
 from backend.app.database.models.source import Source
+from backend.app.database.models.structured_data import StructuredTable
 from backend.app.database.models.visual_asset import VisualAsset
 from backend.app.database.repositories.lifecycle_repository import LifecycleRepository
 from backend.app.database.repositories.source_repository import SourceRepository
@@ -204,11 +205,15 @@ class VectorReconciliationService:
                     )
 
         healthy = (
-            len(orphan_qdrant_ids) == 0
-            and len(orphan_sqlite_point_ids) == 0
-            and len(missing_in_qdrant_point_ids) == 0
-            and pending_outbox == 0
-        ) if dry_run else True
+            (
+                len(orphan_qdrant_ids) == 0
+                and len(orphan_sqlite_point_ids) == 0
+                and len(missing_in_qdrant_point_ids) == 0
+                and pending_outbox == 0
+            )
+            if dry_run
+            else True
+        )
 
         return {
             "healthy": healthy,
@@ -283,7 +288,18 @@ class VectorReconciliationService:
                     if ref.qdrant_point_id in qdrant_ids:
                         orphan_qdrant_ids.add(ref.qdrant_point_id)
 
-            # Any Qdrant point not matched by a valid active PUBLISHED VectorReference is an orphan
+            # Include active PUBLISHED StructuredTable summary vector points cleanly
+            for tbl in session.scalars(select(StructuredTable)).all():
+                if (
+                    tbl.vector_point_id
+                    and tbl.processing_status == "INDEXED"
+                    and tbl.source_id in valid_sources
+                    and tbl.content_generation == valid_sources[tbl.source_id].content_generation
+                    and tbl.vector_point_id in qdrant_ids
+                ):
+                    active_published_point_ids.add(tbl.vector_point_id)
+
+            # Flag any unmatched Qdrant point not linked to active VectorReference/table
             for pid in qdrant_ids:
                 if pid not in active_published_point_ids:
                     orphan_qdrant_ids.add(pid)
@@ -353,11 +369,15 @@ class VectorReconciliationService:
 
         visual_report = self.reconcile_visual(dry_run=dry_run)
         text_healthy = (
-            len(orphan_qdrant_ids) == 0
-            and len(orphan_sqlite_ref_ids) == 0
-            and len(missing_in_qdrant_point_ids) == 0
-            and pending_outbox_count == 0
-        ) if dry_run else True
+            (
+                len(orphan_qdrant_ids) == 0
+                and len(orphan_sqlite_ref_ids) == 0
+                and len(missing_in_qdrant_point_ids) == 0
+                and pending_outbox_count == 0
+            )
+            if dry_run
+            else True
+        )
         healthy = bool(text_healthy and visual_report["healthy"])
 
         return {

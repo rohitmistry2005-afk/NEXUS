@@ -19,21 +19,17 @@ class GenerationProvider(ABC):
 
     @property
     @abstractmethod
-    def provider_id(self) -> str:
-        ...
+    def provider_id(self) -> str: ...
 
     @property
     @abstractmethod
-    def is_external(self) -> bool:
-        ...
+    def is_external(self) -> bool: ...
 
     @abstractmethod
-    def validate_config(self) -> tuple[bool, str | None]:
-        ...
+    def validate_config(self) -> tuple[bool, str | None]: ...
 
     @abstractmethod
-    def get_availability(self) -> dict[str, Any]:
-        ...
+    def get_availability(self) -> dict[str, Any]: ...
 
     def status(self) -> ProviderAvailabilityStatus:
         info = self.get_availability()
@@ -45,8 +41,7 @@ class GenerationProvider(ABC):
         request: GenerationRequest,
         *,
         cancel_event: threading.Event | None = None,
-    ) -> GenerationResponse:
-        ...
+    ) -> GenerationResponse: ...
 
     def generate_stream(
         self,

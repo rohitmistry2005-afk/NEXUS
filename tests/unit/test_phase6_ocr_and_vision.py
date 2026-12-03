@@ -301,4 +301,3 @@ def test_live_gemini_visual_verifier_rejects_local_fallback_false_positive() -> 
             no_bytes_payload,
             expected_model="gemini-3.5-flash-lite",
         )
-

@@ -122,8 +122,7 @@ class ContentService:
                 "returned_chars": len(preview),
                 "total_extracted_bytes": source.extracted_text_bytes,
                 "truncated": (
-                    truncated
-                    or len(preview.encode("utf-8")) < source.extracted_text_bytes
+                    truncated or len(preview.encode("utf-8")) < source.extracted_text_bytes
                 ),
             }
 

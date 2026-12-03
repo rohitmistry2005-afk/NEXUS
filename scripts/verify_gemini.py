@@ -143,9 +143,7 @@ def main() -> int:
 
             app = create_app(cfg, probe=_VerifyProbe())
             with TestClient(app) as client:
-                kb = client.post(
-                    "/api/v1/knowledge-bases", json={"name": "gem-e2e"}
-                ).json()["id"]
+                kb = client.post("/api/v1/knowledge-bases", json={"name": "gem-e2e"}).json()["id"]
                 doc = (
                     b"# NEXUS Gemini Verification\n\n"
                     b"NEXUS stores vector embeddings in local Qdrant nexus_text_v1 and "

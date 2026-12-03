@@ -179,16 +179,12 @@ class VectorReferenceRepository:
         *,
         statuses: tuple[str, ...] | None = None,
     ) -> list[VectorReference]:
-        stmt = select(VectorReference).where(
-            VectorReference.knowledge_base_id == knowledge_base_id
-        )
+        stmt = select(VectorReference).where(VectorReference.knowledge_base_id == knowledge_base_id)
         if statuses:
             stmt = stmt.where(VectorReference.index_status.in_(statuses))
         return list(session.scalars(stmt).all())
 
-    def list_by_status(
-        self, session: Session, statuses: tuple[str, ...]
-    ) -> list[VectorReference]:
+    def list_by_status(self, session: Session, statuses: tuple[str, ...]) -> list[VectorReference]:
         stmt = select(VectorReference).where(VectorReference.index_status.in_(statuses))
         return list(session.scalars(stmt).all())
 

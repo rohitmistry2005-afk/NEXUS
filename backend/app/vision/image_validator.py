@@ -77,9 +77,9 @@ class ImageValidator:
                             f"Image extension '{expected_extension}' mismatches payload '{fmt}'."
                         )
 
-                is_animated = bool(getattr(img, "is_animated", False)) or int(
-                    getattr(img, "n_frames", 1)
-                ) > 1
+                is_animated = (
+                    bool(getattr(img, "is_animated", False)) or int(getattr(img, "n_frames", 1)) > 1
+                )
                 if is_animated:
                     raise ImageValidationError(
                         "Animated or multi-frame image files are not supported in Phase 6.",

@@ -257,7 +257,7 @@ def test_grounding_validator_and_citation_manager(isolated_settings: Settings) -
 
     # Fabricated citation ID rejected
     bad_payload = StructuredGenerationPayload(
-        answer='NEXUS verifies hashes [E99].',
+        answer="NEXUS verifies hashes [E99].",
         claims=[StructuredClaim(text="NEXUS verifies hashes.", evidence_ids=["E99"])],
     )
     res_bad = validator.validate(

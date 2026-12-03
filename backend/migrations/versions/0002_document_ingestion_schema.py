@@ -252,9 +252,7 @@ def upgrade() -> None:
             name=op.f("fk_chunk_content_units_content_unit_id_content_units"),
             ondelete="CASCADE",
         ),
-        sa.PrimaryKeyConstraint(
-            "chunk_id", "content_unit_id", name=op.f("pk_chunk_content_units")
-        ),
+        sa.PrimaryKeyConstraint("chunk_id", "content_unit_id", name=op.f("pk_chunk_content_units")),
     )
 
 

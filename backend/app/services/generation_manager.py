@@ -26,6 +26,7 @@ from backend.app.database.models.chunk import Chunk
 from backend.app.database.models.embedding_model import SourceIndexState, VectorReference
 from backend.app.database.models.knowledge_base import KnowledgeBase
 from backend.app.database.models.source import Source
+from backend.app.database.models.structured_data import StructuredTable
 from backend.app.database.models.visual_asset import VisualAsset, VisualVectorReference
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.conversation_repository import ConversationRepository
@@ -86,6 +87,8 @@ class GenerationManager:
         allow_external_generation: bool = False,
         include_visual_evidence: bool = True,
         allow_external_visual_generation: bool = False,
+        include_structured_evidence: bool = True,
+        allow_external_structured_generation: bool = False,
         top_k: int | None = None,
         correlation_id: str | None = None,
         external_cancel_event: threading.Event | None = None,
@@ -222,6 +225,8 @@ class GenerationManager:
                 allow_external_generation=allow_external_generation,
                 include_visual_evidence=include_visual_evidence,
                 allow_external_visual_generation=allow_external_visual_generation,
+                include_structured_evidence=include_structured_evidence,
+                allow_external_structured_generation=allow_external_structured_generation,
                 top_k=top_k,
                 correlation_id=correlation_id,
                 cancel_event=cancel_ev,
@@ -271,8 +276,7 @@ class GenerationManager:
             conv_row = self._conv_repo.get_by_id(session, active_conv_id)
 
             if cancel_ev.is_set() or (
-                run_row is not None
-                and run_row.status in ("CANCELLED", "INTERRUPTED", "FAILED")
+                run_row is not None and run_row.status in ("CANCELLED", "INTERRUPTED", "FAILED")
             ):
                 if run_row is not None and run_row.status not in ("CANCELLED", "INTERRUPTED"):
                     run_row.status = "CANCELLED"
@@ -346,6 +350,12 @@ class GenerationManager:
                 run_row.external_visual_authorized = outcome.external_visual_authorized
                 run_row.visual_evidence_count = outcome.visual_evidence_count
                 run_row.external_image_payload_bytes = outcome.external_image_payload_bytes
+                run_row.external_structured_authorized = outcome.external_structured_authorized
+                run_row.structured_evidence_count = outcome.structured_evidence_count
+                run_row.external_structured_payload_bytes = (
+                    outcome.external_structured_payload_bytes
+                )
+                run_row.analytical_query_run_id = outcome.analytical_query_run_id
                 run_row.token_estimation_method = outcome.token_estimation_method
                 run_row.fallback_reason = outcome.fallback_reason
                 run_row.completed_at = now
@@ -402,6 +412,11 @@ class GenerationManager:
                             "source_id": cit.source_id,
                             "chunk_id": cit.chunk_id,
                             "visual_asset_id": cit.visual_asset_id,
+                            "structured_table_id": getattr(cit, "structured_table_id", None),
+                            "structured_query_run_id": getattr(
+                                cit, "structured_query_run_id", None
+                            ),
+                            "cell_references": getattr(cit, "cell_references_json", None),
                             "filename": cit.source_filename,
                             "content_generation": cit.content_generation,
                             "index_generation": cit.index_generation,
@@ -456,6 +471,10 @@ class GenerationManager:
             "external_visual_authorized": outcome.external_visual_authorized,
             "visual_evidence_count": outcome.visual_evidence_count,
             "external_image_payload_bytes": outcome.external_image_payload_bytes,
+            "external_structured_authorized": outcome.external_structured_authorized,
+            "structured_evidence_count": outcome.structured_evidence_count,
+            "external_structured_payload_bytes": outcome.external_structured_payload_bytes,
+            "analytical_query_run_id": outcome.analytical_query_run_id,
             "external_transmission_status": outcome.transmission_status,
             "external_attempts_count": outcome.provider_attempts_count,
             "external_retries_count": outcome.provider_retries_count,
@@ -504,6 +523,9 @@ class GenerationManager:
                     "source_id": c.source_id,
                     "chunk_id": c.chunk_id,
                     "visual_asset_id": c.visual_asset_id,
+                    "structured_table_id": getattr(c, "structured_table_id", None),
+                    "structured_query_run_id": getattr(c, "structured_query_run_id", None),
+                    "cell_references": getattr(c, "cell_references_json", None),
                     "filename": c.source_filename,
                     "content_generation": c.content_generation,
                     "index_generation": c.index_generation,
@@ -527,6 +549,14 @@ class GenerationManager:
             "external_visual_authorized": bool(run.external_visual_authorized),
             "visual_evidence_count": int(run.visual_evidence_count),
             "external_image_payload_bytes": int(run.external_image_payload_bytes),
+            "external_structured_authorized": bool(
+                getattr(run, "external_structured_authorized", False)
+            ),
+            "structured_evidence_count": int(getattr(run, "structured_evidence_count", 0)),
+            "external_structured_payload_bytes": int(
+                getattr(run, "external_structured_payload_bytes", 0)
+            ),
+            "analytical_query_run_id": getattr(run, "analytical_query_run_id", None),
             "external_transmission_status": run.transmission_status,
             "external_attempts_count": run.provider_attempts_count,
             "external_retries_count": run.provider_retries_count,
@@ -574,8 +604,28 @@ class GenerationManager:
                     f"Source '{ev.get('source_filename')}' was reprocessed during generation "
                     f"(generation {ev['content_generation']} -> {src.content_generation})."
                 )
-            is_visual = eid.startswith("V") or ev.get("modality") == "visual" or (
-                "visual_asset_id" in ev and "chunk_id" not in ev
+            is_structured = (
+                eid.startswith("T")
+                or ev.get("modality") == "structured"
+                or ("table_id" in ev and "chunk_id" not in ev and "visual_asset_id" not in ev)
+            )
+            if is_structured:
+                tbl = session.get(StructuredTable, str(ev["table_id"]))
+                if (
+                    tbl is None
+                    or tbl.processing_status in ("STALE", "DELETING", "FAILED")
+                    or int(tbl.content_generation) != int(src.content_generation)
+                ):
+                    return (
+                        f"Cited structured table '{ev.get('table_name')}' changed or deleted "
+                        "during generation."
+                    )
+                continue
+
+            is_visual = (
+                eid.startswith("V")
+                or ev.get("modality") == "visual"
+                or ("visual_asset_id" in ev and "chunk_id" not in ev)
             )
             if is_visual:
                 asset = session.get(VisualAsset, str(ev["visual_asset_id"]))
@@ -600,9 +650,7 @@ class GenerationManager:
                     .first()
                 )
                 if vref is None:
-                    return (
-                        f"Published visual ref for '{ev.get('source_filename')}' disappeared."
-                    )
+                    return f"Published visual ref for '{ev.get('source_filename')}' disappeared."
                 try:
                     from backend.app.vision.image_preprocessor import ImagePreprocessor
 
@@ -613,8 +661,7 @@ class GenerationManager:
                     )
                 except Exception as exc:
                     return (
-                        f"Visual derivative check failed for '{ev.get('source_filename')}': "
-                        f"{exc}"
+                        f"Visual derivative check failed for '{ev.get('source_filename')}': {exc}"
                     )
                 continue
 
@@ -625,9 +672,8 @@ class GenerationManager:
                     "during generation."
                 )
             idx_state = session.query(SourceIndexState).filter_by(source_id=src.id).first()
-            if (
-                idx_state is not None
-                and idx_state.active_content_generation != int(ev["content_generation"])
+            if idx_state is not None and idx_state.active_content_generation != int(
+                ev["content_generation"]
             ):
                 return f"Vector index generation for '{ev.get('source_filename')}' became stale."
             vref = (
@@ -667,13 +713,9 @@ class GenerationManager:
                             transmission_details["transmission_status"]
                         )
                     if "attempts_made" in transmission_details:
-                        run_row.provider_attempts_count = int(
-                            transmission_details["attempts_made"]
-                        )
+                        run_row.provider_attempts_count = int(transmission_details["attempts_made"])
                     if "retries_made" in transmission_details:
-                        run_row.provider_retries_count = int(
-                            transmission_details["retries_made"]
-                        )
+                        run_row.provider_retries_count = int(transmission_details["retries_made"])
                 run_row.completed_at = now
             msg_row = self._msg_repo.get_by_id(session, assistant_msg_id)
             if msg_row is not None and msg_row.status == "PENDING":

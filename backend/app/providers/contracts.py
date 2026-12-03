@@ -74,6 +74,32 @@ class PromptVisualEvidence:
 
 
 @dataclass(frozen=True)
+class PromptStructuredEvidence:
+    """Bounded structured table schema, computed query outcome, & cell refs for generation."""
+
+    evidence_id: str
+    table_id: str
+    source_id: str
+    source_filename: str
+    table_name: str
+    content_generation: int
+    index_generation: int
+    row_count: int
+    column_count: int
+    score: float
+    sheet_name: str | None = None
+    source_page_number: int | None = None
+    extraction_method: str = "CSV_PARSER"
+    schema_summary: str = ""
+    sample_rows: list[dict[str, Any]] = field(default_factory=list)
+    query_run_id: str | None = None
+    query_plan: dict[str, Any] | None = None
+    computed_summary: dict[str, Any] = field(default_factory=dict)
+    computed_rows: list[dict[str, Any]] = field(default_factory=list)
+    cell_citations: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class GenerationRequest:
     """Provider-independent generation invocation request."""
 
@@ -89,6 +115,8 @@ class GenerationRequest:
     temperature: float = 0.1
     visual_evidences: list[PromptVisualEvidence] = field(default_factory=list)
     allow_external_visual: bool = False
+    structured_evidences: list[PromptStructuredEvidence] = field(default_factory=list)
+    allow_external_structured: bool = False
 
 
 @dataclass

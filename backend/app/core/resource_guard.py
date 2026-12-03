@@ -65,8 +65,7 @@ class ResourceReading:
 class ResourceProbe(Protocol):
     """Protocol allowing deterministic resource simulation in tests."""
 
-    def sample(self, *, force_refresh: bool = False) -> ResourceReading:
-        ...
+    def sample(self, *, force_refresh: bool = False) -> ResourceReading: ...
 
 
 class SystemResourceProbe:
@@ -461,9 +460,7 @@ class ResourceGuard:
                 )
 
         # 2. Project total storage evaluation (actual + reserved + anticipated peak)
-        projected_project_gb = (
-            reading.project_storage_gb + reading.reserved_storage_gb + peak_gb
-        )
+        projected_project_gb = reading.project_storage_gb + reading.reserved_storage_gb + peak_gb
         phase_budget_exceeded = projected_project_gb > self._settings.current_phase_budget_gb
         if projected_project_gb >= self._settings.project_storage_max_gb:
             decisions.append(
@@ -555,11 +552,7 @@ class ResourceGuard:
         # 4. Heavy worker concurrency limit
         with self._lock:
             active_heavy = len(self._active_heavy_workers)
-        if (
-            check_concurrency
-            and is_heavy
-            and active_heavy >= self._settings.max_heavy_workers
-        ):
+        if check_concurrency and is_heavy and active_heavy >= self._settings.max_heavy_workers:
             decisions.append(
                 ResourceDecision(
                     allowed=False,

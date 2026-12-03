@@ -31,6 +31,12 @@ SUPPORTED_EXTENSIONS: dict[str, tuple[str, str]] = {
     ".txt": ("txt", "text/plain"),
     ".md": ("markdown", "text/markdown"),
     ".markdown": ("markdown", "text/markdown"),
+    ".csv": ("csv", "text/csv"),
+    ".tsv": ("tsv", "text/tab-separated-values"),
+    ".xlsx": (
+        "xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
     **{ext: ("image", mime) for ext, mime in SUPPORTED_IMAGE_EXTENSIONS.items()},
 }
 
@@ -75,11 +81,19 @@ class DocumentValidator:
             "txt": self._settings.max_text_size_mb,
             "markdown": self._settings.max_text_size_mb,
             "image": self._settings.max_image_upload_mb,
+            "csv": self._settings.max_csv_size_mb,
+            "tsv": self._settings.max_csv_size_mb,
+            "xlsx": self._settings.max_xlsx_size_mb,
         }
         return int(mb_map[document_type] * 1024 * 1024)
 
     def check_extension(self, filename: str) -> tuple[str, str, str]:
         ext = Path(filename).suffix.lower()
+        if ext in (".xlsm", ".xlsb"):
+            raise UnsupportedDocumentTypeError(
+                f"Macro-enabled or binary spreadsheet '{ext}' is rejected for security.",
+                details={"extension": ext},
+            )
         if ext not in SUPPORTED_EXTENSIONS:
             raise UnsupportedDocumentTypeError(
                 f"Unsupported file extension '{ext or '(none)'}'.",
@@ -89,6 +103,11 @@ class DocumentValidator:
         if doc_type == "image" and not self._settings.vision_enabled:
             raise UnsupportedDocumentTypeError(
                 "Image upload is disabled because NEXUS_VISION_ENABLED=false.",
+                details={"extension": ext},
+            )
+        if doc_type in ("csv", "tsv", "xlsx") and not self._settings.structured_enabled:
+            raise UnsupportedDocumentTypeError(
+                "Structured spreadsheet upload is disabled because NEXUS_STRUCTURED_ENABLED=false.",
                 details={"extension": ext},
             )
         return ext, doc_type, canonical_mime
@@ -120,6 +139,28 @@ class DocumentValidator:
             return self._validate_docx(file_path, ext, canonical_mime, size_bytes)
         if doc_type == "image":
             return self._validate_image(file_path, ext, canonical_mime, size_bytes)
+        if doc_type in ("csv", "tsv"):
+            from backend.app.structured.csv_processor import decode_delimited_bytes
+
+            _txt, enc = decode_delimited_bytes(file_path.read_bytes())
+            return ValidationReport(
+                document_type=doc_type,
+                canonical_media_type=canonical_mime,
+                file_extension=ext,
+                file_size_bytes=size_bytes,
+                detected_encoding=enc,
+            )
+        if doc_type == "xlsx":
+            from backend.app.structured.excel_processor import validate_xlsx_archive
+
+            warnings = validate_xlsx_archive(file_path, self._settings)
+            return ValidationReport(
+                document_type="xlsx",
+                canonical_media_type=canonical_mime,
+                file_extension=ext,
+                file_size_bytes=size_bytes,
+                warnings=warnings,
+            )
         return self._validate_text(file_path, doc_type, ext, canonical_mime, size_bytes)
 
     def _validate_image(

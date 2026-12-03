@@ -25,9 +25,7 @@ class ContentRepository:
     ) -> tuple[list[ContentUnit], int]:
         base_stmt = select(ContentUnit).where(ContentUnit.source_id == source_id)
         count_stmt = (
-            select(func.count())
-            .select_from(ContentUnit)
-            .where(ContentUnit.source_id == source_id)
+            select(func.count()).select_from(ContentUnit).where(ContentUnit.source_id == source_id)
         )
         if unit_type is not None:
             base_stmt = base_stmt.where(ContentUnit.unit_type == unit_type)
