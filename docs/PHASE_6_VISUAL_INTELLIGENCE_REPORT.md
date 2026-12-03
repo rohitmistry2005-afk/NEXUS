@@ -34,7 +34,7 @@ Phase 6 transformed NEXUS from a text-only RAG platform into a resource-efficien
   - Text-to-Image: `MRR = 1.0`, `Precision@1 = 1.0`, `Precision@3 = 1.0`, `Precision@5 = 0.8`, `Recall@5 = 1.0`, `nDCG@5 = 0.9979`, `mean_ms = 1731.56 ms` (`p95 = 1836.17 ms`).
   - Image-to-Image: `MRR = 1.0`, `Precision@1 = 1.0`, `Precision@3 = 1.0`, `Precision@5 = 0.8`, `Recall@5 = 1.0`, `nDCG@5 = 1.0`, `mean_ms = 1957.28 ms` (`p95 = 2083.46 ms`).
   - `cross_kb_leak_count = 0`.
-- **Multimodal RAG (`scripts/verify_multimodal_rag.py`)**: `status = VERIFIED`, `local_mode = visual_retrieval`, `local_citations = ["E1", "V1"]`, `local_external_tx = false`.
+- **Multimodal RAG (`scripts/verify_multimodal_rag.py`)**: At `checkpoint-phase-6`, offline verification recorded `status = VERIFIED`, `local_mode = visual_retrieval`, `local_citations = ["E1", "V1"]`, `local_external_tx = false`, while live Gemini visual verification was `SKIPPED_NOT_OPTED_IN` because `.env` defaulted visual opt-in to `false`. Hardened live Gemini visual verification (`provider = gemini`, `generation_mode = multimodal_grounded_llm`) is completed and documented in [PHASE_6_COMPLETION_REPORT.md](PHASE_6_COMPLETION_REPORT.md).
 - **Performance Benchmark (`scripts/benchmark_vision.py`)**:
   - `pdf_page_render_175dpi_ms = 41.6 ms`, `ocr_single_page_ms = 979.98 ms`
   - `clip_switch_cold_batch1_ms = 6443.61 ms`, `clip_warm_batch1_ms = 386.39 ms`, `clip_warm_batch2_ms = 647.11 ms`, `clip_text_query_ms = 66.38 ms`, `clip_to_minilm_switch_ms = 1403.56 ms`

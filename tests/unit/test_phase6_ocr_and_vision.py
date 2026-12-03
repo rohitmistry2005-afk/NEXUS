@@ -253,3 +253,52 @@ def test_visual_privacy_gate_separate_opt_in_and_payload_cap(
             visual_evidences_count=1,
             total_image_payload_bytes=9000,
         )
+
+
+def test_live_gemini_visual_verifier_rejects_local_fallback_false_positive() -> None:
+    from scripts.verify_multimodal_rag import validate_live_gemini_visual_outcome
+
+    valid_payload = {
+        "status": "COMPLETED",
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "generation_mode": "multimodal_grounded_llm",
+        "fallback_reason": None,
+        "external_data_transmitted": True,
+        "external_visual_authorized": True,
+        "visual_evidence_count": 1,
+        "external_image_payload_bytes": 3066,
+        "grounding_status": "STRUCTURALLY_VALID",
+        "citations": [{"modality": "visual", "evidence_id": "V1", "visual_asset_id": "v-1"}],
+        "usage": {"input_tokens": 1200, "output_tokens": 120, "total_tokens": 1320},
+        "timings": {"generation_ms": 4200.0},
+        "answer": "A red circle connects to a blue square [V1].",
+    }
+    validate_live_gemini_visual_outcome(
+        valid_payload,
+        expected_model="gemini-3.5-flash-lite",
+        expected_visual_asset_id="v-1",
+    )
+
+    # HTTP 200 local fallback must be rejected loudly
+    fallback_payload = {
+        **valid_payload,
+        "provider": "local",
+        "model": None,
+        "generation_mode": "visual_retrieval",
+        "fallback_reason": "GENERATION_PROVIDER_UNAVAILABLE: connection error",
+    }
+    with pytest.raises(AssertionError):
+        validate_live_gemini_visual_outcome(
+            fallback_payload,
+            expected_model="gemini-3.5-flash-lite",
+        )
+
+    # Missing image payload transmission must be rejected
+    no_bytes_payload = {**valid_payload, "external_image_payload_bytes": 0}
+    with pytest.raises(AssertionError):
+        validate_live_gemini_visual_outcome(
+            no_bytes_payload,
+            expected_model="gemini-3.5-flash-lite",
+        )
+
