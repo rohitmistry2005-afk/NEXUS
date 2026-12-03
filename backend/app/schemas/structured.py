@@ -101,6 +101,12 @@ class AnalyticalQueryRunResponse(BaseModel):
     row_count_scanned: int
     execution_ms: float
     error_message: str | None = None
+    plan_version: str | None = None
+    plan_hash: str | None = None
+    result_hash: str | None = None
+    precision_policy: str | None = None
+    completeness_status: str | None = None
+    lineage: dict[str, Any] | None = None
     created_at: datetime
 
 

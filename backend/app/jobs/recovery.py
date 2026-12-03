@@ -120,6 +120,28 @@ def recover_interrupted_jobs(
                 extra={"extra_fields": {"error": str(exc)}},
             )
 
+    try:
+        from backend.app.database.repositories.structured_repository import StructuredRepository
+
+        with target_db.session_scope() as session:
+            interrupted_aruns = StructuredRepository().mark_query_runs_interrupted(
+                session,
+                reason=(
+                    "Analytical query run was left in RUNNING state on startup and marked "
+                    "INTERRUPTED."
+                ),
+            )
+            if interrupted_aruns:
+                logger.warning(
+                    "Reconciled interrupted analytical query runs on startup",
+                    extra={"extra_fields": {"analytical_run_ids": interrupted_aruns}},
+                )
+    except Exception as exc:
+        logger.warning(
+            "Startup analytical run reconciliation skipped or failed",
+            extra={"extra_fields": {"error": str(exc)}},
+        )
+
     if recovered_ids or reconciled_sources:
         logger.warning(
             "Startup lifecycle recovery completed",

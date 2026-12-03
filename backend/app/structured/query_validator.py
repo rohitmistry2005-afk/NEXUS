@@ -62,6 +62,13 @@ class QueryValidator:
                     else None
                 )
                 alias = agg.alias.strip() or (f"count_{target_col}" if target_col else "row_count")
+            elif agg.func in ("count_non_null", "count_distinct"):
+                if not agg.column:
+                    raise AnalyticalQueryValidationError(
+                        f"Aggregation '{agg.func}' requires a target column."
+                    )
+                target_col = resolve_column_name(agg.column, col_by_canon, col_by_raw)
+                alias = agg.alias.strip() or f"{agg.func}_{target_col}"
             else:
                 if not agg.column:
                     raise AnalyticalQueryValidationError(
@@ -70,7 +77,7 @@ class QueryValidator:
                 target_col = resolve_column_name(agg.column, col_by_canon, col_by_raw)
                 col_meta = col_by_canon[target_col]
                 if (
-                    agg.func in ("sum", "avg")
+                    agg.func in ("sum", "avg", "mean", "median", "stddev")
                     and col_meta.get("inferred_type") not in NUMERIC_STRUCTURED_TYPES
                 ):
                     raise AnalyticalQueryValidationError(

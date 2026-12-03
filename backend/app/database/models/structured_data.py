@@ -222,6 +222,18 @@ class AnalyticalQueryRun(Base):
         nullable=True,
         index=True,
     )
+    dataset_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("structured_datasets.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    source_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("sources.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    content_generation: Mapped[int | None] = mapped_column(Integer, nullable=True)
     conversation_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("conversations.id", ondelete="SET NULL"),
@@ -235,6 +247,12 @@ class AnalyticalQueryRun(Base):
     question: Mapped[str] = mapped_column(Text, nullable=False)
     planner_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="deterministic")
     query_plan_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    plan_version: Mapped[str | None] = mapped_column(String(32), nullable=True, default="1.0")
+    plan_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    result_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    precision_policy: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    completeness_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    lineage_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     validation_status: Mapped[str] = mapped_column(String(32), nullable=False, default="VALIDATED")
     execution_status: Mapped[str] = mapped_column(String(32), nullable=False, default="COMPLETED")
     result_rows_json: Mapped[list[dict[str, Any]]] = mapped_column(
@@ -249,4 +267,7 @@ class AnalyticalQueryRun(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=_utc_now, onupdate=_utc_now
     )

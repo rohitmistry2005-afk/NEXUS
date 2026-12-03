@@ -9,8 +9,9 @@ Language models must **never** perform unverified mental arithmetic over tabular
 Every analytical query compiles into and executes via a strict Pydantic v2 AST (`backend/app/structured/query_contracts.py`):
 
 - **Allowed `operation` values**: `select`, `filter`, `aggregate`, `group_aggregate`, `top_n`, `compare_groups`, `profile_summary`.
-- **Allowed `FilterOp` values**: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `contains`, `in`.
-- **Allowed `AggFunc` values**: `count`, `sum`, `avg`, `min`, `max`.
+- **Allowed `FilterOp` values**: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `contains`, `in`, `is_null`, `is_not_null`.
+- **Allowed `AggFunc` values**: `count`, `count_non_null`, `count_distinct`, `sum`, `avg`, `mean`, `min`, `max`, `median`, `stddev`.
+- **Null & Rounding Fields**: `null_ordering` (`nulls_last` / `nulls_first`), optional `rounding_decimals`, `plan_version`.
 - **Structural Bounds**:
   - `select_columns <= 32`
   - `filters <= 10`
@@ -29,16 +30,19 @@ Every analytical query compiles into and executes via a strict Pydantic v2 AST (
    - Validates operator shapes (`in` requires a list/tuple/set) and aggregation sort aliases.
 2. **`QueryPlanner`**:
    - Translates natural-language analytical questions deterministically into validated `StructuredQueryPlan` objects (filtering, grouping, top-N, comparison, extrema, totals/averages).
-3. **`AnalyticsEngine`**:
-   - Executes validated plans in-memory over bounded table rows using Python `Decimal` precision for sums/averages/comparisons and emits `result_rows`, `result_summary`, `row_count_scanned`, `execution_ms`, and `C#` cell/row provenance references.
+2. **`AnalyticsEngine` & Schema Semantics**:
+   - Preserves exact Python `Decimal` arithmetic (`ROUND_HALF_UP`) with lossless canonical strings in `exact_metrics`, `exact_groups`, and `exact_absolute_difference` alongside backwards-compatible JSON slots.
+   - Enforces schema-aware comparisons (`identifier` `"001" != "01" != "1"`, chronological `date`/`datetime`, finite `Decimal` numeric ordering `2 < 10 < 100`), explicit null rules, batch-level deadlines (`structured_query_timeout_seconds=10.0`) + cancellation (`cancel_event`), `ResourceGuard` admission, and reproducible SHA-256 `plan_hash` / `result_hash` lineage.
+3. **Explicit Null & Invalid Semantics (`NULL_SEMANTICS_POLICY`)**:
+   - `count` counts all matched rows; `count_non_null` excludes `NULL`; `count_distinct` respects column type; `sum`/`avg`/`min`/`max`/`median`/`stddev` return `None` (`UNAVAILABLE`) when zero valid finite values exist and report `PARTIAL_INVALID` when `NaN`/`Infinity`/invalid tokens are excluded.
 4. **Audit Persistence (`AnalyticalQueryRun`)**:
-   - Every query run (via `POST /api/v1/tables/{table_id}/query` or structured RAG) is persisted to `analytical_query_runs` and inspectable at `GET /api/v1/analytics/runs/{run_id}`.
+   - Every query run persists full lineage, diagnostics, and hashes (`0010_structured_reliability_hardening`), inspectable at `GET /api/v1/analytics/runs/{run_id}` and marked `INTERRUPTED` on startup if incomplete.
 
 ## 4. Numerical Grounding & Citation Provenance
 
-- **`[T#]` Citations**: Table evidence referenced in chat answers carries structured citation provenance linking to `table_id`, `source_id`, `analytical_query_run_id`, and `C#` cell/row coordinates.
+- **`[T#]` & Sample `C#` Provenance**: Table evidence links to `table_id`, `source_id`, `analytical_query_run_id`, full `lineage_json`, and sample cell references explicitly labeled `"evidence_role": "sample_supporting_cell"`.
 - **`NumericalValidator` (`backend/app/structured/numerical_validator.py`)**:
-  - Parses numeric figures from generated answers (excluding `[E#]`, `[V#]`, `[T#]`, `[C#]` citation tags and small structural integers `< 10`), and verifies each figure against computed `AnalyticsEngine` metrics within `Decimal("0.05")` tolerance. Any discrepancy emits explicit grounding warnings.
+  - Parses signed numbers (`-?[0-9]...`), dates, and citations; enforces exact matching (or explicit 2-decimal quantization) for counts, sums, extrema, and comparisons, and bounded relative tolerance (`<= 1e-4`) strictly for division metrics (`avg`/`mean`/`stddev`). External LLM outputs failing numerical grounding automatically fall back to the authoritative `AnalyticsEngine` answer.
 
 ## 5. Local Execution & Dual-Opt-In External Structured Privacy
 

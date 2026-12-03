@@ -6,8 +6,30 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-FilterOp = Literal["eq", "ne", "gt", "gte", "lt", "lte", "contains", "in"]
-AggFunc = Literal["count", "sum", "avg", "min", "max"]
+FilterOp = Literal[
+    "eq",
+    "ne",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "contains",
+    "in",
+    "is_null",
+    "is_not_null",
+]
+AggFunc = Literal[
+    "count",
+    "count_non_null",
+    "count_distinct",
+    "sum",
+    "avg",
+    "mean",
+    "min",
+    "max",
+    "median",
+    "stddev",
+]
 QueryOperation = Literal[
     "select",
     "filter",
@@ -22,7 +44,7 @@ QueryOperation = Literal[
 class QueryFilter(BaseModel):
     column: str = Field(..., min_length=1, max_length=255)
     op: FilterOp = "eq"
-    value: Any
+    value: Any = None
 
 
 class QueryAggregation(BaseModel):
@@ -48,3 +70,6 @@ class StructuredQueryPlan(BaseModel):
     sort_by: list[QuerySort] = Field(default_factory=list, max_length=3)
     limit: int = Field(default=20, ge=1, le=100)
     compare_values: list[str] = Field(default_factory=list, max_length=2)
+    null_ordering: Literal["nulls_last", "nulls_first"] = "nulls_last"
+    rounding_decimals: int | None = Field(default=None, ge=0, le=12)
+    plan_version: str = Field(default="1.0", max_length=32)

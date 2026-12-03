@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -163,12 +164,81 @@ class StructuredRepository:
         )
         return list(session.scalars(stmt).all()), total
 
+    def iter_row_batches(
+        self,
+        session: Session,
+        *,
+        table_id: str,
+        batch_size: int = 500,
+        max_rows: int = 5000,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Yield bounded batches of rows ordered by row_index without one giant ORM allocation."""
+        offset = 0
+        yielded = 0
+        while yielded < max_rows:
+            step = min(batch_size, max_rows - yielded)
+            stmt = (
+                select(StructuredRow)
+                .where(StructuredRow.table_id == table_id)
+                .order_by(StructuredRow.row_index.asc())
+                .offset(offset)
+                .limit(step)
+            )
+            batch_objs = list(session.scalars(stmt).all())
+            if not batch_objs:
+                break
+            yield [
+                {
+                    "row_index": r.row_index,
+                    "raw_cells": r.raw_cells_json,
+                    "typed_cells": r.typed_cells_json,
+                }
+                for r in batch_objs
+            ]
+            fetched = len(batch_objs)
+            yielded += fetched
+            offset += fetched
+            if fetched < step:
+                break
+
     def create_query_run(self, session: Session, **kwargs: Any) -> AnalyticalQueryRun:
         obj = AnalyticalQueryRun(**kwargs)
         session.add(obj)
         session.flush()
         session.refresh(obj)
         return obj
+
+    def update_query_run(
+        self, session: Session, run_id: str, **fields: Any
+    ) -> AnalyticalQueryRun | None:
+        obj = session.get(AnalyticalQueryRun, run_id)
+        if obj is None:
+            return None
+        for k, v in fields.items():
+            setattr(obj, k, v)
+        obj.updated_at = datetime.now(UTC)
+        session.flush()
+        session.refresh(obj)
+        return obj
+
+    def list_running_query_runs(self, session: Session) -> list[AnalyticalQueryRun]:
+        stmt = select(AnalyticalQueryRun).where(
+            AnalyticalQueryRun.execution_status.in_(("RUNNING", "PENDING"))
+        )
+        return list(session.scalars(stmt).all())
+
+    def mark_query_runs_interrupted(self, session: Session, reason: str) -> list[str]:
+        runs = self.list_running_query_runs(session)
+        now = datetime.now(UTC)
+        ids: list[str] = []
+        for r in runs:
+            r.execution_status = "INTERRUPTED"
+            r.completeness_status = "INTERRUPTED"
+            r.error_message = reason
+            r.updated_at = now
+            ids.append(r.id)
+        session.flush()
+        return ids
 
     def get_query_run(self, session: Session, run_id: str) -> AnalyticalQueryRun | None:
         return session.get(AnalyticalQueryRun, run_id)

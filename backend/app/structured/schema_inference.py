@@ -31,7 +31,8 @@ _DATETIME_FORMATS = (
 )
 _TRUE_TOKENS = frozenset({"true", "yes", "y"})
 _FALSE_TOKENS = frozenset({"false", "no", "n"})
-_NULL_TOKENS = frozenset({"", "null", "none", "na", "n/a", "nan", "-"})
+_NULL_TOKENS = frozenset({"", "null", "none", "na", "n/a", "-"})
+_NON_FINITE_TOKENS = frozenset({"nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"})
 
 
 def slugify_identifier(name: str, fallback: str) -> str:
@@ -59,6 +60,12 @@ def _is_null_str(val: str | None) -> bool:
     return str(val).strip().lower() in _NULL_TOKENS
 
 
+def _is_non_finite_token(val: str | None) -> bool:
+    if val is None:
+        return False
+    return str(val).strip().lower() in _NON_FINITE_TOKENS
+
+
 def parse_typed_cell(raw_val: str | None, target_type: str) -> Any:
     """Parse a raw cell string according to inferred_type while preserving precision."""
     if _is_null_str(raw_val):
@@ -81,15 +88,24 @@ def parse_typed_cell(raw_val: str | None, target_type: str) -> Any:
         return s
 
     if target_type == StructuredType.INTEGER.value:
+        if _is_non_finite_token(s):
+            return s
         try:
             return int(s.replace(",", ""))
         except ValueError:
             return s
 
     if target_type == StructuredType.FLOAT.value:
+        if _is_non_finite_token(s):
+            return s
         try:
-            return float(s.replace(",", ""))
-        except ValueError:
+            dec = Decimal(s.replace(",", ""))
+            if not dec.is_finite():
+                return s
+            if abs(dec) > Decimal(9007199254740991) or Decimal(str(float(dec))) != dec:
+                return format(dec.normalize(), "f") if "." in str(dec) else int(dec)
+            return float(dec)
+        except (InvalidOperation, ValueError):
             return s
 
     if target_type == StructuredType.DECIMAL_CURRENCY.value:
@@ -199,16 +215,24 @@ def infer_column_type(
     if int_hits == total:
         return StructuredType.INTEGER.value, 1.0, notes
 
-    # Check float / numeric
+    # Check float / numeric (explicitly flag non-finite NaN/Inf tokens)
     num_hits = 0
+    non_finite_hits = 0
     for v in non_null:
+        if _is_non_finite_token(v):
+            non_finite_hits += 1
+            continue
         clean = v.replace(",", "")
         if _FLOAT_RE.match(clean):
-            num_hits += 1
-    if num_hits / total >= 0.9 and total > 0:
+            with contextlib.suppress(InvalidOperation):
+                if Decimal(clean).is_finite():
+                    num_hits += 1
+    if non_finite_hits > 0:
+        notes.append(f"{non_finite_hits} non-finite token(s) (NaN/Inf) detected.")
+    if num_hits > 0 and (num_hits / total >= 0.85 or (num_hits + non_finite_hits) / total >= 0.85):
         if num_hits < total:
             notes.append(
-                f"{total - num_hits} mixed non-numeric value(s) detected in numeric column."
+                f"{total - num_hits} mixed or non-finite value(s) detected in numeric column."
             )
         return StructuredType.FLOAT.value, round(num_hits / total, 3), notes
 
@@ -256,24 +280,41 @@ def summarize_column_spec(
     sum_v: str | None = None
 
     if inferred_type in (StructuredType.INTEGER.value, StructuredType.FLOAT.value):
-        nums = [Decimal(str(p)) for p in non_null_parsed if isinstance(p, (int, float))]
+        nums: list[Decimal] = []
+        for p in non_null_parsed:
+            if isinstance(p, bool) or p is None:
+                continue
+            with contextlib.suppress(InvalidOperation, ValueError):
+                d = Decimal(str(p))
+                if d.is_finite():
+                    nums.append(d)
         if nums:
             min_v = str(min(nums))
             max_v = str(max(nums))
             total_dec = sum(nums, Decimal(0))
             sum_v = str(total_dec)
-            mean_v = round(float(total_dec / Decimal(len(nums))), 6)
+            mean_dec = total_dec / Decimal(len(nums))
+            mean_v = (
+                float(round(mean_dec, 6)) if abs(mean_dec) <= Decimal(9007199254740991) else None
+            )
     elif inferred_type == StructuredType.DECIMAL_CURRENCY.value:
         decs: list[Decimal] = []
         for p in non_null_parsed:
-            with contextlib.suppress(InvalidOperation):
-                decs.append(Decimal(str(p)))
+            if isinstance(p, bool) or p is None:
+                continue
+            with contextlib.suppress(InvalidOperation, ValueError):
+                d = Decimal(str(p))
+                if d.is_finite():
+                    decs.append(d)
         if decs:
             min_v = str(min(decs))
             max_v = str(max(decs))
             total_dec = sum(decs, Decimal(0))
             sum_v = str(total_dec)
-            mean_v = round(float(total_dec / Decimal(len(decs))), 6)
+            mean_dec = total_dec / Decimal(len(decs))
+            mean_v = (
+                float(round(mean_dec, 6)) if abs(mean_dec) <= Decimal(9007199254740991) else None
+            )
     elif (
         inferred_type in (StructuredType.DATE.value, StructuredType.DATETIME.value)
         and non_null_parsed

@@ -222,6 +222,13 @@ class Settings(BaseSettings):
     structured_max_sample_rows_in_rag: int = Field(default=5, ge=1, le=20)
     structured_external_max_payload_bytes: int = Field(default=65_536, ge=1024, le=512_000)
     allow_external_structured_generation: bool = False
+    structured_query_timeout_seconds: float = Field(default=10.0, ge=0.5, le=120.0)
+    structured_query_batch_size: int = Field(default=500, ge=50, le=5000)
+    structured_max_groups: int = Field(default=500, ge=10, le=5000)
+    structured_max_distinct_values: int = Field(default=2000, ge=50, le=10_000)
+    structured_max_materialized_rows: int = Field(default=10_000, ge=100, le=50_000)
+    structured_estimated_bytes_per_row: int = Field(default=1024, ge=128, le=16_384)
+    structured_decimal_precision_digits: int = Field(default=12, ge=4, le=28)
     multimodal_max_text_evidence: int = Field(default=5, ge=1, le=15)
     multimodal_max_visual_evidence: int = Field(default=3, ge=0, le=4)
     multimodal_hard_max_visual_evidence: int = Field(default=4, ge=1, le=4)

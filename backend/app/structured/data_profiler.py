@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import statistics
 from collections import Counter
 from decimal import Decimal, InvalidOperation
@@ -97,11 +96,37 @@ class DataProfiler:
 
             if col.inferred_type in NUMERIC_STRUCTURED_TYPES and vals:
                 decs: list[Decimal] = []
+                non_finite_count = 0
                 for v in vals:
-                    with contextlib.suppress(InvalidOperation):
-                        decs.append(Decimal(str(v)))
+                    try:
+                        d = Decimal(str(v))
+                        if d.is_finite():
+                            decs.append(d)
+                        else:
+                            non_finite_count += 1
+                    except (InvalidOperation, ValueError):
+                        non_finite_count += 1
+                if non_finite_count > 0:
+                    warnings.append(
+                        {
+                            "code": "NON_FINITE_OR_INVALID_NUMERIC_VALUES",
+                            "severity": QualitySeverity.WARNING.value,
+                            "column": col.canonical_name,
+                            "message": (
+                                f"Column '{col.raw_header}' contains {non_finite_count} "
+                                "non-finite or non-numeric value(s) excluded from statistics."
+                            ),
+                        }
+                    )
                 if decs:
-                    entry["median_value"] = round(float(statistics.median(decs)), 6)
+                    med = statistics.median(decs)
+                    med_dec = Decimal(str(med))
+                    entry["median_value_exact"] = str(med_dec)
+                    entry["median_value"] = (
+                        float(round(med_dec, 6))
+                        if abs(med_dec) <= Decimal(9007199254740991)
+                        else None
+                    )
             elif (
                 col.inferred_type
                 in (

@@ -64,6 +64,6 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 - `GET /api/v1/tables/{table_id}/rows` (`200`): Paginated verbatim (`raw_cells_json`) and typed (`typed_cells_json`) row inspection (`limit <= 500`).
 - `GET /api/v1/tables/{table_id}/profile` (`200`): Returns column-level distributions (`min`, `max`, `mean`, `sum`, `distinct_count`, `null_count`, `quality_notes`) and table quality warnings.
 - `POST /api/v1/tables/{table_id}/query` (`200`): Validates and executes a `StructuredQueryPlan` or deterministic natural-language question via `AnalyticsEngine` and persists an `AnalyticalQueryRun`.
-- `GET /api/v1/analytics/runs/{run_id}` (`200`): Inspects a persisted `AnalyticalQueryRun` (plan, validation/execution status, rows, summary, `C#` cell references).
+- `GET /api/v1/analytics/runs/{run_id}` (`200`): Inspects a persisted `AnalyticalQueryRun` (plan, validation/execution status, rows, summary, `exact_metrics`, `diagnostics`, `plan_hash`, `result_hash`, `completeness_status`, `lineage`, `C#` cell references).
 - `POST /api/v1/search/tables` (`200`): Semantic table discovery over `nexus_text_v1` strictly scoped by `knowledge_base_id`.
 - `GET /api/v1/system/structured` (`200`): Reports structured intelligence readiness, configured limits, and table/row counts.

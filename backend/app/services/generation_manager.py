@@ -620,6 +620,26 @@ class GenerationManager:
                         f"Cited structured table '{ev.get('table_name')}' changed or deleted "
                         "during generation."
                     )
+                run_id = ev.get("query_run_id")
+                if run_id:
+                    from backend.app.database.models.structured_data import AnalyticalQueryRun
+
+                    qrun = session.get(AnalyticalQueryRun, str(run_id))
+                    if qrun is None or qrun.execution_status != "COMPLETED":
+                        return (
+                            f"Analytical run for table '{ev.get('table_name')}' did not complete "
+                            "cleanly before publication."
+                        )
+                    exp_plan_hash = (ev.get("computed_summary") or {}).get("plan_hash")
+                    exp_res_hash = (ev.get("computed_summary") or {}).get("result_hash")
+                    if (
+                        (exp_plan_hash and qrun.plan_hash and qrun.plan_hash != exp_plan_hash)
+                        or (exp_res_hash and qrun.result_hash and qrun.result_hash != exp_res_hash)
+                    ):
+                        return (
+                            f"Analytical lineage hash mismatch detected for table "
+                            f"'{ev.get('table_name')}'."
+                        )
                 continue
 
             is_visual = (

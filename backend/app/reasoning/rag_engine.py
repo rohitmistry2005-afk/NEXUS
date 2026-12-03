@@ -602,6 +602,7 @@ class RAGEngine:
             if (external_transmitted and send_structured_external)
             else 0
         )
+        numerical_invalid = False
         if active_structured_evidences:
             for se in active_structured_evidences:
                 if se.computed_summary or se.computed_rows:
@@ -611,6 +612,59 @@ class RAGEngine:
                         result_rows=se.computed_rows,
                     )
                     warnings.extend(num_check.warnings)
+                    if not num_check.valid:
+                        numerical_invalid = True
+
+        if numerical_invalid and gen_resp.provider != "local":
+            fallback_reason = fallback_reason or "NUMERICAL_VALIDATION_FALLBACK"
+            warnings.append(
+                "External model answer failed strict numerical grounding against deterministic "
+                "AnalyticsEngine output; delivered authoritative local structured result."
+            )
+            _check_cancelled(cancel_event, "numerical_fallback")
+            local_resp = self._providers.get("local").generate(gen_req, cancel_event=cancel_event)
+            local_payload = local_resp.structured_payload
+            assert local_payload is not None
+            cited_ids = self._citations.extract_and_validate_ids(local_payload, combined_ev_map)
+            grounding_res = self._grounding.validate(
+                payload=local_payload,
+                evidence_map=combined_ev_map,
+                knowledge_base_id=knowledge_base_id,
+            )
+            return RAGPipelineOutcome(
+                status="COMPLETED",
+                answer=local_payload.answer,
+                provider=local_resp.provider,
+                generation_mode=local_resp.generation_mode,
+                model_identifier=None,
+                prompt_template_version=self._prompts.template_version,
+                grounding_status=grounding_res.status.value,
+                external_data_transmitted=external_transmitted,
+                transmission_status=final_tx_status,
+                provider_attempts_count=total_attempts,
+                provider_retries_count=total_retries,
+                transmitted_evidence_count=transmitted_ev_count if external_transmitted else 0,
+                token_estimation_method=built.token_estimation_method,
+                privacy_decision=privacy_decision,
+                fallback_reason=fallback_reason,
+                retrieved_candidate_count=int(search_res["total_candidates"]),
+                selected_evidence_count=len(built.evidences),
+                built_context=built,
+                cited_evidence_ids=cited_ids,
+                input_tokens=gen_resp.input_tokens,
+                output_tokens=gen_resp.output_tokens,
+                total_tokens=gen_resp.total_tokens,
+                retrieval_latency_ms=retrieval_ms,
+                generation_latency_ms=gen_resp.latency_ms,
+                total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                warnings=list(dict.fromkeys(warnings)),
+                external_visual_authorized=send_visual_external,
+                visual_evidence_count=len(built.visual_evidences),
+                external_image_payload_bytes=visual_tx_bytes,
+                external_structured_authorized=send_structured_external,
+                structured_evidence_count=len(active_structured_evidences),
+                external_structured_payload_bytes=struct_tx_bytes,
+            )
 
         if grounding_res.status in (
             GroundingStatus.INVALID_CITATIONS,
@@ -892,41 +946,63 @@ class RAGEngine:
             for raw_score, tbl, src_filename in scored[
                 : self._settings.structured_max_tables_in_rag
             ]:
-                rows_objs, _ = repo.list_rows_for_table(
+                sample_objs, _ = repo.list_rows_for_table(
                     session,
                     table_id=tbl.id,
-                    limit=self._settings.structured_max_scan_rows,
+                    offset=0,
+                    limit=10,
                 )
-                rows_data = [
+                sample_rows = [
                     {
                         "row_index": r.row_index,
                         "raw_cells": r.raw_cells_json,
                         "typed_cells": r.typed_cells_json,
                     }
-                    for r in rows_objs
+                    for r in sample_objs
                 ]
                 schema_cols = list(tbl.schema_json or [])
                 plan = planner.plan_deterministic(
                     question=question,
                     table_id=tbl.id,
                     schema_columns=schema_cols,
-                    sample_rows=rows_data[:10],
+                    sample_rows=sample_rows,
+                )
+                row_batches = repo.iter_row_batches(
+                    session,
+                    table_id=tbl.id,
+                    batch_size=self._settings.structured_query_batch_size,
+                    max_rows=self._settings.structured_max_scan_rows,
                 )
                 exec_res = analytics.execute(
                     plan=plan,
                     table_meta={
+                        "knowledge_base_id": tbl.knowledge_base_id,
+                        "source_id": tbl.source_id,
+                        "content_generation": tbl.content_generation,
+                        "dataset_id": tbl.dataset_id,
                         "table_name": tbl.table_name,
+                        "row_count": tbl.row_count,
                         "profile_summary": tbl.profile_summary_json or {},
                     },
                     schema_columns=schema_cols,
-                    rows=rows_data,
+                    row_batches=row_batches,
+                    total_row_hint=int(tbl.row_count),
                 )
                 qrun = repo.create_query_run(
                     session,
                     knowledge_base_id=knowledge_base_id,
                     table_id=tbl.id,
+                    dataset_id=tbl.dataset_id,
+                    source_id=tbl.source_id,
+                    content_generation=tbl.content_generation,
                     question=question,
                     planner_mode="deterministic_rag",
+                    plan_version=exec_res.validated_plan.plan_version,
+                    plan_hash=exec_res.plan_hash,
+                    result_hash=exec_res.result_hash,
+                    precision_policy=exec_res.precision_policy,
+                    completeness_status=exec_res.completeness_status,
+                    lineage_json=exec_res.lineage,
                     query_plan_json=exec_res.validated_plan.model_dump(),
                     validation_status="VALIDATED",
                     execution_status="COMPLETED",
@@ -946,7 +1022,7 @@ class RAGEngine:
                     page_number=tbl.source_page_number,
                     row_count=tbl.row_count,
                     columns=schema_cols,
-                    sample_rows=rows_data[: self._settings.structured_max_sample_rows_in_rag],
+                    sample_rows=sample_rows[: self._settings.structured_max_sample_rows_in_rag],
                     title_caption=tbl.title_caption,
                 )
                 selected_out.append(
@@ -968,7 +1044,7 @@ class RAGEngine:
                         "schema_summary": summary_text,
                         "sample_rows": [
                             r["raw_cells"]
-                            for r in rows_data[: self._settings.structured_max_sample_rows_in_rag]
+                            for r in sample_rows[: self._settings.structured_max_sample_rows_in_rag]
                         ],
                         "query_run_id": qrun.id,
                         "query_plan": exec_res.validated_plan.model_dump(),

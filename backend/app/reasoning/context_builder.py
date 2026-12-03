@@ -240,10 +240,16 @@ class ContextBuilder:
         next_t_idx = 1
 
         for titem in struct_cands[:max_struct_tables]:
+            raw_sum = dict(titem.get("computed_summary") or {})
+            prompt_sum = {
+                k: v
+                for k, v in raw_sum.items()
+                if k not in ("null_policy", "lineage")
+            }
             comp_payload = json.dumps(
                 {
                     "schema_summary": titem.get("schema_summary"),
-                    "computed_summary": titem.get("computed_summary"),
+                    "computed_summary": prompt_sum,
                     "computed_rows": (titem.get("computed_rows") or [])[:15],
                     "sample_rows": (titem.get("sample_rows") or [])[:5],
                 },

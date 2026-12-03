@@ -357,3 +357,14 @@ class AnalyticalQueryValidationError(NexusError):
 class ExternalStructuredNotAuthorizedError(NexusError):
     error_code = "EXTERNAL_STRUCTURED_NOT_AUTHORIZED"
     http_status = 403
+
+
+class AnalyticalQueryTimeoutError(NexusError):
+    error_code = "ANALYTICAL_QUERY_TIMEOUT"
+    http_status = 504
+    retryable = True
+
+
+class AnalyticalQueryCancelledError(NexusError):
+    error_code = "ANALYTICAL_QUERY_CANCELLED"
+    http_status = 409

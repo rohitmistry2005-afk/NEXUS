@@ -40,7 +40,13 @@ Each column is inferred into one of `StructuredType`:
 Each `StructuredColumn` persists:
 - `raw_header`, `canonical_name`, `inferred_type`, `nullable`, `distinct_count`, `null_count`, `min_value`, `max_value`, `mean_value`, `sum_value` (exact `Decimal` string where applicable), `sample_values_json`, `type_confidence`, and `quality_notes_json`.
 
-Each `StructuredTable` persists `profile_summary_json` and `quality_warnings_json` (e.g., sparse columns, jagged CSV rows, mixed numeric/string formatting, duplicate rows/headers).
+- Each `StructuredTable` persists `profile_summary_json` and `quality_warnings_json` (e.g., sparse columns, jagged CSV rows, non-finite `NaN`/`Infinity` tokens, mixed numeric/string formatting, duplicate rows/headers).
+
+## 4. Analytical Streaming, Provenance & Hardening (Phase 7.1)
+
+- `StructuredRepository.iter_row_batches()` yields bounded row batches (`structured_query_batch_size=500`) to avoid heap spikes across multi-thousand-row tables.
+- Schema inference separates missing (`None`/empty) from non-finite (`NaN`/`Infinity`/`-Infinity`) tokens so invalid inputs are excluded and flagged (`PARTIAL_INVALID` / `UNAVAILABLE`) rather than becoming `0`.
+- `AnalyticalQueryRun` persists `source_id`, `dataset_id`, `content_generation`, `plan_version`, `plan_hash`, `result_hash`, `precision_policy`, `completeness_status`, and `lineage_json` (`0010_structured_reliability_hardening`), recovered to `INTERRUPTED` on startup crash.
 
 ## 4. Semantic Table Indexing & Vector Lifecycle
 

@@ -158,11 +158,17 @@ class QueryPlanner:
 
         is_sum = any(w in q_tokens for w in ("sum", "total", "combined", "overall"))
         is_avg = any(w in q_tokens for w in ("average", "avg", "mean"))
+        is_median = "median" in q_tokens
+        is_stddev = "stddev" in q_tokens or "standard deviation" in q_low
         is_max = any(w in q_tokens for w in ("highest", "maximum", "max", "largest", "biggest"))
         is_min = any(w in q_tokens for w in ("lowest", "minimum", "min", "smallest"))
         is_count = "how many" in q_low or "count" in q_tokens
+        is_distinct = any(w in q_tokens for w in ("distinct", "unique"))
+        is_non_null = "non-null" in q_low or "non null" in q_low
 
-        if ("profile" in q_tokens or "overview" in q_tokens) and not (is_sum or is_avg or is_count):
+        if ("profile" in q_tokens or "overview" in q_tokens) and not (
+            is_sum or is_avg or is_median or is_stddev or is_count
+        ):
             return QueryValidator.validate(
                 StructuredQueryPlan(table_id=table_id, operation="profile_summary"),
                 schema_columns=schema_columns,
@@ -183,8 +189,35 @@ class QueryPlanner:
             )
             return QueryValidator.validate(plan, schema_columns=schema_columns)
 
-        if is_count and not (is_sum or is_avg or is_max or is_min):
+        if is_count and not (is_sum or is_avg or is_median or is_stddev or is_max or is_min):
             op = "group_aggregate" if group_by else "aggregate"
+            if is_distinct or is_non_null:
+                # Pick categorical/identifier/target column mentioned in question
+                best_cnt_col: dict[str, Any] | None = None
+                best_score = 0
+                for c in schema_columns:
+                    ctoks = set(_TOK_RE.findall(str(c["raw_header"]).lower())) | set(
+                        _TOK_RE.findall(str(c["canonical_name"]).lower())
+                    )
+                    ov = len(ctoks & q_tokens)
+                    if ov > best_score and str(c["canonical_name"]) not in matched_filter_cols:
+                        best_score = ov
+                        best_cnt_col = c
+                if best_cnt_col is not None:
+                    cfunc: Any = "count_distinct" if is_distinct else "count_non_null"
+                    cname = str(best_cnt_col["canonical_name"])
+                    calias = f"{cfunc}_{cname}"
+                    plan = StructuredQueryPlan(
+                        table_id=table_id,
+                        operation=op,  # type: ignore[arg-type]
+                        filters=filters,
+                        group_by=group_by,
+                        aggregations=[QueryAggregation(func=cfunc, column=cname, alias=calias)],
+                        sort_by=[QuerySort(column=calias, direction="desc")],
+                        limit=limit_n,
+                    )
+                    return QueryValidator.validate(plan, schema_columns=schema_columns)
+
             plan = StructuredQueryPlan(
                 table_id=table_id,
                 operation=op,  # type: ignore[arg-type]
@@ -196,9 +229,13 @@ class QueryPlanner:
             )
             return QueryValidator.validate(plan, schema_columns=schema_columns)
 
-        if m_col and (is_sum or is_avg or is_max or is_min or top_m):
+        if m_col and (is_sum or is_avg or is_median or is_stddev or is_max or is_min or top_m):
             func = (
-                "avg"
+                "median"
+                if is_median
+                else "stddev"
+                if is_stddev
+                else "avg"
                 if is_avg
                 else "max"
                 if is_max and not group_by

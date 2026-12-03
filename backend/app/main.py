@@ -166,7 +166,9 @@ def build_container(
         resource_guard=resource_guard,
     )
     visual_service = VisualService(settings=settings, db=db)
-    structured_service = StructuredService(settings=settings, db=db)
+    structured_service = StructuredService(
+        settings=settings, db=db, resource_guard=resource_guard
+    )
     table_search_service = TableSearchService(
         settings=settings,
         db=db,

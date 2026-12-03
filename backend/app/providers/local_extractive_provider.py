@@ -144,14 +144,19 @@ class LocalExtractiveProvider(GenerationProvider):
             if te.source_page_number is not None:
                 t_loc += f", p. {te.source_page_number}"
             summary = te.computed_summary or {}
-            metrics = summary.get("metrics") or {}
+            metrics = summary.get("exact_metrics") or summary.get("metrics") or {}
             comparison = summary.get("comparison") or {}
             groups = summary.get("groups") or []
             if comparison:
+                abs_diff = (
+                    comparison.get("exact_absolute_difference")
+                    if comparison.get("exact_absolute_difference") is not None
+                    else comparison.get("absolute_difference")
+                )
                 comp_desc = (
                     f"Comparison on {comparison.get('metric')}: "
                     f"group_a={comparison.get('group_a')}, group_b={comparison.get('group_b')}, "
-                    f"abs_diff={comparison.get('absolute_difference')}, "
+                    f"abs_diff={abs_diff}, "
                     f"pct_diff={comparison.get('percent_difference')}%"
                 )
             elif metrics:

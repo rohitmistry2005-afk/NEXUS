@@ -1,10 +1,12 @@
-"""Benchmark Phase 7 structured ingestion, profiling, MiniLM table indexing, analytics & RSS."""
+"""Benchmark Phase 7.1 analytical scalability (100, 1000, 2500, 10000 rows), cancellation & RSS."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import tempfile
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,8 +21,16 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.app.core.config import Settings  # noqa: E402
+from backend.app.core.exceptions import AnalyticalQueryCancelledError  # noqa: E402
 from backend.app.core.resource_guard import ResourceReading  # noqa: E402
 from backend.app.main import create_app  # noqa: E402
+from backend.app.structured.analytics_engine import AnalyticsEngine  # noqa: E402
+from backend.app.structured.query_contracts import (  # noqa: E402
+    QueryAggregation,
+    QueryFilter,
+    QuerySort,
+    StructuredQueryPlan,
+)
 
 
 class _Probe:
@@ -48,6 +58,134 @@ def _wait_job(client: TestClient, job_id: str) -> dict:
     raise RuntimeError(f"Job {job_id} timed out")
 
 
+def _bench_workloads(cfg: Settings) -> list[dict]:
+    engine = AnalyticsEngine(cfg)
+    schema = [
+        {
+            "column_index": 0,
+            "raw_header": "id",
+            "canonical_name": "id",
+            "inferred_type": "identifier",
+        },
+        {
+            "column_index": 1,
+            "raw_header": "region",
+            "canonical_name": "region",
+            "inferred_type": "categorical",
+        },
+        {
+            "column_index": 2,
+            "raw_header": "revenue",
+            "canonical_name": "revenue",
+            "inferred_type": "decimal_currency",
+        },
+    ]
+    regions = ("North", "South", "East", "West")
+    out: list[dict] = []
+    for n in (100, 1000, 2500, 10000):
+        rows = [
+            {
+                "row_index": i,
+                "raw_cells": {
+                    "id": f"{i:05d}",
+                    "region": regions[i % 4],
+                    "revenue": f"{100 + (i % 50):.2f}",
+                },
+                "typed_cells": {
+                    "id": f"{i:05d}",
+                    "region": regions[i % 4],
+                    "revenue": f"{100 + (i % 50):.2f}",
+                },
+            }
+            for i in range(n)
+        ]
+
+        t0 = time.perf_counter()
+        _ = engine.execute(
+            plan=StructuredQueryPlan(
+                table_id="b",
+                operation="filter",
+                filters=[QueryFilter(column="region", op="eq", value="North")],
+                limit=50,
+            ),
+            table_meta={"table_name": "bench"},
+            schema_columns=schema,
+            rows=rows,
+        )
+        filter_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        t1 = time.perf_counter()
+        _ = engine.execute(
+            plan=StructuredQueryPlan(
+                table_id="b",
+                operation="aggregate",
+                aggregations=[QueryAggregation(func="sum", column="revenue")],
+            ),
+            table_meta={"table_name": "bench"},
+            schema_columns=schema,
+            rows=rows,
+        )
+        agg_ms = round((time.perf_counter() - t1) * 1000.0, 2)
+
+        t2 = time.perf_counter()
+        _ = engine.execute(
+            plan=StructuredQueryPlan(
+                table_id="b",
+                operation="group_aggregate",
+                group_by=["region"],
+                aggregations=[QueryAggregation(func="sum", column="revenue")],
+            ),
+            table_meta={"table_name": "bench"},
+            schema_columns=schema,
+            rows=rows,
+        )
+        grp_ms = round((time.perf_counter() - t2) * 1000.0, 2)
+
+        t3 = time.perf_counter()
+        _ = engine.execute(
+            plan=StructuredQueryPlan(
+                table_id="b",
+                operation="top_n",
+                sort_by=[QuerySort(column="revenue", direction="desc")],
+                limit=20,
+            ),
+            table_meta={"table_name": "bench"},
+            schema_columns=schema,
+            rows=rows,
+        )
+        sort_ms = round((time.perf_counter() - t3) * 1000.0, 2)
+
+        ev = threading.Event()
+        ev.set()
+        tc0 = time.perf_counter()
+        with contextlib.suppress(AnalyticalQueryCancelledError):
+            engine.execute(
+                plan=StructuredQueryPlan(
+                    table_id="b",
+                    operation="aggregate",
+                    aggregations=[QueryAggregation(func="sum", column="revenue")],
+                ),
+                table_meta={"table_name": "bench"},
+                schema_columns=schema,
+                rows=rows,
+                cancel_event=ev,
+            )
+        cancel_ms = round((time.perf_counter() - tc0) * 1000.0, 3)
+
+        out.append(
+            {
+                "rows": n,
+                "filter_ms": filter_ms,
+                "exact_agg_ms": agg_ms,
+                "group_agg_ms": grp_ms,
+                "sort_topn_ms": sort_ms,
+                "cancel_ms": cancel_ms,
+                "scan_rows_per_sec": round(n / max(0.0001, agg_ms / 1000.0), 1),
+            }
+        )
+    return out
+
+
 def main() -> int:
     proc = psutil.Process()
     rss_start_mb = round(proc.memory_info().rss / (1024 * 1024), 2)
@@ -57,9 +195,7 @@ def main() -> int:
     cats = ("Core", "Edge", "Data", "Cloud")
     for idx in range(2500):
         rev = 100.25 + (idx % 50) * 1.5
-        lines.append(
-            f"{idx:05d},{regions[idx % 4]},{cats[idx % 4]},{rev:.2f},{(idx % 10) + 1}\n"
-        )
+        lines.append(f"{idx:05d},{regions[idx % 4]},{cats[idx % 4]},{rev:.2f},{(idx % 10) + 1}\n")
     big_csv = "".join(lines).encode("utf-8")
 
     with tempfile.TemporaryDirectory(prefix="nexus_bench_struct_") as tmp:
@@ -70,6 +206,7 @@ def main() -> int:
             project_root=root,
             env="testing",
             allow_external_storage_roots=True,
+            structured_max_scan_rows=10_000,
             storage_dir=storage,
             database_path=storage / "database" / "bench_s.db",
             uploads_dir=storage / "uploads",
@@ -92,6 +229,8 @@ def main() -> int:
             "sqlalchemy.url", f"sqlite:///{cfg.resolved_database_path.as_posix()}"
         )
         command.upgrade(alembic_cfg, "head")
+
+        workload_matrix = _bench_workloads(cfg)
 
         with TestClient(create_app(cfg, probe=_Probe())) as client:
             kb_id = client.post("/api/v1/knowledge-bases", json={"name": "bench_s"}).json()["id"]
@@ -140,6 +279,7 @@ def main() -> int:
             {
                 "status": "BENCHMARKED",
                 "rows_ingested": 2500,
+                "workload_matrix": workload_matrix,
                 "timings_ms": {
                     "csv_2500_ingest_normalize_ms": ingest_ms,
                     "profile_fetch_ms": profile_ms,
