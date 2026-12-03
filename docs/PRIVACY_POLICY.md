@@ -1,4 +1,4 @@
-# NEXUS Privacy & External Data Transmission Policy (Phase 5)
+# NEXUS Privacy & External Data Transmission Policy (Phases 5–6)
 
 ## Core Guarantees
 
@@ -22,3 +22,9 @@
 ## Third-Party Disclosure Note
 
 When a user explicitly authorizes `provider="gemini"` with `allow_external_generation=true`, selected text excerpts and conversation context are sent to Google's Gemini API (`google-genai`), where retention and processing are governed by the caller's configured API plan and Google API terms.
+
+## Phase 6 Visual Transmission Controls
+
+1. **Separate Opt-In Gate (`NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION=false` default)**: External text authorization does NOT permit uploading images. Sending any visual asset externally requires BOTH server opt-in (`NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION=true`) AND request opt-in (`allow_external_visual_generation=true`, alongside `allow_external_generation=true`). Otherwise external visual requests fail cleanly with `403 EXTERNAL_VISUAL_NOT_AUTHORIZED` or strip all visual images (`external_image_payload_bytes=0`).
+2. **EXIF-Stripped Derivatives Only**: Original uploaded image binaries (`storage/uploads/`) and full PDFs are NEVER sent externally; only EXIF-stripped `<= 768 px` PNG derivatives up to `2.0 MB` total payload cap are eligible when authorized.
+3. **Visual Audit & Deletion**: `GenerationRun` persists `external_visual_authorized`, `visual_evidence_count`, and `external_image_payload_bytes`. Source deletion removes `storage/processed/visual` derivatives and transitions linked visual citations to `SOURCE_DELETED`.

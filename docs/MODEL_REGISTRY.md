@@ -14,9 +14,23 @@
 | Tokenizer SHA-256 | `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037` |
 | Local Directory | `storage/models/embeddings/all-MiniLM-L6-v2` (`9` verified files, `91,567,797` bytes) |
 
+## Approved Visual Model (Phase 6)
+
+| Field | Value |
+|---|---|
+| Model Identifier | `openai/clip-vit-base-patch32` |
+| Registered ID | `clip-vit-base-patch32` (`clip-vit-base-patch32@c237dc49a33f`) |
+| Pinned Revision | `c237dc49a33fc61debc9276459120b7eac67e7ef` (immutable hash for `refs/pr/66` safetensors) |
+| Modality / Architecture | Dual-encoder Vision+Text (`CLIPModel`, 512-d L2 normalized projection) |
+| Dimension / Max Seq | `512` / `77` text tokens |
+| Execution Device | CPU (`torch+cpu`, `torch.inference_mode()`, `4` threads, batch `2 -> 1`) |
+| SafeTensors SHA-256 | `99d28a652e6ec46629ab7047a0ac82c69b1fe11e0ce672c43af65d3a9a3fc05d` |
+| Tokenizer SHA-256 | `b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842` |
+| Local Directory | `storage/models/vision/clip-vit-base-patch32` (`8` verified files, `608,774,393` bytes) |
+
 ## Lifecycle & Runtime Safety Guarantees
 
-- **Explicit download only**: Startup, HTTP requests, and unit tests never hit Hugging Face; only `scripts/download_embedding_model.py` performs explicit pinned downloads after `ResourceGuard` checks.
-- **Offline SHA-256 gating**: `verify_local_embedding_model()` verifies manifest revision, file sizes, and SHA-256 checksums before `ModelManager.load_model()` runs `AutoTokenizer`/`AutoModel` (`local_files_only=True`, `use_safetensors=True`, `trust_remote_code=False`).
-- **Ref-counted concurrency**: `ModelManager.acquire_model()` increments `active_inference_count`, blocking concurrent idle unload or forced eviction until encoding finishes.
+- **Explicit download only**: Startup, HTTP requests, and unit tests never hit Hugging Face; only `scripts/download_embedding_model.py` and `scripts/download_visual_model.py` perform explicit pinned downloads after `ResourceGuard` checks.
+- **Offline SHA-256 gating**: `verify_local_embedding_model()` and `verify_local_visual_model()` verify manifest revision, file sizes, and SHA-256 checksums before `ModelManager.load_model()` loads weights (`local_files_only=True`, `use_safetensors=True`, `trust_remote_code=False`).
+- **Ref-counted concurrency & Safe Switching**: `ModelManager.acquire_model()` increments `active_inference_count` and automatically evicts idle (`active_inference_count == 0`) heavy models when switching between MiniLM and CLIP so `max_active_models=1` stays strictly enforced.
 - **Idle & Shutdown Unload**: Models unload cleanly after `300s` idle timeout or FastAPI shutdown (`gc.collect()`), enforcing `max_active_models=1`.

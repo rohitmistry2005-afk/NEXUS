@@ -13,6 +13,7 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 - `GET /api/v1/system/storage` (`200`, includes `usage_by_category` including `backups` and `tokenizers`)
 - `GET /api/v1/system/models` (`200`), `POST /api/v1/system/models/{model_id}/warmup` (`200`, transitions model to `READY` and records `last_warmup_ms`)
 - `GET /api/v1/system/workers` (`200`)
+- `GET /api/v1/system/ocr` (`200`): Reports live Tesseract binary availability, executable path, version, and configured `eng` readiness.
 
 ### Knowledge Bases
 - `POST /api/v1/knowledge-bases` (`201`), `GET /api/v1/knowledge-bases` (`200`), `GET /api/v1/knowledge-bases/{id}` (`200`), `PATCH /api/v1/knowledge-bases/{id}` (`200`), `DELETE /api/v1/knowledge-bases/{id}` (`204`, `409` if active jobs exist)
@@ -39,8 +40,18 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 ### Conversations, Grounded Chat, Streaming & Citations (Phase 5)
 - `POST /api/v1/conversations` (`201`), `GET /api/v1/conversations` (`200`), `GET /api/v1/conversations/{id}` (`200`), `PATCH /api/v1/conversations/{id}` (`200`), `DELETE /api/v1/conversations/{id}` (`204`).
 - `GET /api/v1/conversations/{id}/messages` (`200`): Chronological (`sequence_index`) paginated message turns with attached citation summaries.
-- `POST /api/v1/chat` (`200`): Body `{"knowledge_base_id": ..., "question": "...", "conversation_id": ..., "request_id": ..., "source_ids": [...], "provider": "local", "allow_external_generation": false, "top_k": 5}`. Supports idempotent `request_id` replay, follow-up turns, typed `ABSTAINED` responses, `403` when external provider is not doubly authorized, `409` on KB mismatch.
+- `POST /api/v1/chat` (`200`): Body `{"knowledge_base_id": ..., "question": "...", "conversation_id": ..., "request_id": ..., "source_ids": [...], "provider": "local", "allow_external_generation": false, "include_visual_evidence": true, "allow_external_visual_generation": false, "top_k": 5}`. Returns citations (`modality="text"|"visual"`), `external_visual_authorized`, and `external_image_payload_bytes`; returns `403` when external provider or external visual transmission is not doubly authorized, `409` on KB mismatch.
 - `POST /api/v1/chat/stream` (`200`, `text/event-stream`): Streams `start`, `retrieval_started`, `retrieval_completed`, `context_ready`, `generation_started`, `validation_started`, post-validation `text_delta`, `citation`, and terminal `completed` / `abstained` / `cancelled` / `error`.
 - `POST /api/v1/chat/cancel` (`200`): Body `{"request_id": "...", "conversation_id": ...}` signals local cancellation of active generation.
 - `GET /api/v1/citations/{citation_id}` (`200` / `404 CITATION_UNAVAILABLE`): Returns authoritative SQLite citation provenance; returns `404` when source was deleted.
 - `GET /api/v1/generation/providers` (`200`), `GET /api/v1/generation/health` (`200`), `GET /api/v1/generation/metrics` (`200`), `GET /api/v1/generation/runs/{run_id}` (`200`).
+
+### OCR, Visual Assets & Multimodal Search (Phase 6)
+- `POST /api/v1/sources/{id}/ocr` (`202 Accepted`): Triggers bounded explicit `document_ocr` job (`strategy`, optional `page_numbers`). Returns `503 OCR_UNAVAILABLE` if Tesseract is unavailable.
+- `GET /api/v1/sources/{id}/ocr` (`200`): Lists persisted `OCRResult` records and word boxes for the active generation.
+- `POST /api/v1/sources/{id}/visual-index` (`202 Accepted`): Enqueues CPU `visual_embedding` (`CLIP` -> `nexus_visual_v1`).
+- `GET /api/v1/sources/{id}/visual-index-status` (`200`): Returns asset count vs indexed `nexus_visual_v1` vectors.
+- `GET /api/v1/sources/{id}/visual-assets` (`200`): Paginated list of active extracted `VisualAsset` metadata and linked OCR summary.
+- `GET /api/v1/visual-assets/{asset_id}` (`200`) & `GET /api/v1/visual-assets/{asset_id}/image` (`200 image/png`): Serves EXIF-stripped safe derivative or thumbnail (`?thumbnail=true`).
+- `POST /api/v1/search/visual/text` (`200`) & `POST /api/v1/search/visual/image` (`200`, multipart `file`): Cross-modal text-to-image and image-to-image retrieval over `nexus_visual_v1`.
+- `POST /api/v1/search/multimodal` (`200`): Executes MiniLM (`nexus_text_v1`) and CLIP (`nexus_visual_v1`) in separate spaces with separate ranked results.

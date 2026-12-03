@@ -17,8 +17,9 @@
 
 ## Phase 4–5 Compute, Retrieval & Generation Limits
 
-- **Embedding Artifacts**: `storage/tokenizers/all-MiniLM-L6-v2/tokenizer.json` (`466,247` B) and `storage/models/embeddings/all-MiniLM-L6-v2/` (`9` files, `91,567,797` B total, offline `local_files_only=True`). Zero local generative LLM weights permitted.
-- **CPU Inference & Admission**: PyTorch CPU (`torch+cpu`, 4 threads, `batch_size=8 -> 1`), `max_active_models=1`, `300s` idle eviction, re-entrant `ResourceGuard.inference_admission()` (`15s` admission timeout), explicit model warmup (`POST /api/v1/system/models/{id}/warmup`).
+- **Embedding & Vision Artifacts**: `storage/tokenizers/all-MiniLM-L6-v2/tokenizer.json` (`466,247` B), `storage/models/embeddings/all-MiniLM-L6-v2/` (`9` files, `91,567,797` B), and `storage/models/vision/clip-vit-base-patch32/` (`8` files, `608,774,393` B). External read-only Tesseract binary configured via `NEXUS_TESSERACT_EXECUTABLE_PATH`. Zero local generative LLM/VLM weights permitted.
+- **CPU Inference & Switching**: PyTorch CPU (`torch+cpu`, 4 threads), `max_active_models=1` with automatic idle heavy eviction between MiniLM and CLIP (`batch_size=8->1` text, `2->1` visual), `300s` idle eviction, re-entrant `ResourceGuard.inference_admission()`, explicit warmup (`POST /api/v1/system/models/{id}/warmup`).
+- **OCR & Visual Limits**: `max_image_upload_mb=10`, `max_decoded_pixels=20,000,000`, `visual_derivative_max_side=768`, `visual_thumbnail_max_side=256`, `ocr_render_dpi=175`, `ocr_max_pages_per_job=20`, `qdrant_max_visual_vectors_policy=10,000`.
 - **Retrieval Bounds**: `retrieval_max_scan_candidates=200`, `retrieval_timeout_seconds=10.0`, `rag_min_evidence_score=0.25`, `rag_default_evidence_chunks=5` (max `10`), `rag_max_context_chars=20,000`.
 - **Generation & Rate Caps**:
   - `generation_max_input_tokens=8192`, `generation_max_output_tokens=1024`, `rag_max_conversation_turns=6`, `rag_max_citation_excerpt_chars=800`, `rag_max_message_chars=16,000`.

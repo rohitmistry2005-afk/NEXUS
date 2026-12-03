@@ -1,4 +1,4 @@
-# NEXUS Implementation Report — Phases 0–5
+# NEXUS Implementation Report — Phases 0–6
 
 ## A. Phase Completion Status
 
@@ -12,25 +12,26 @@
 | Phase 3.1 — Ingestion Lifecycle Hardening | Complete | `content_generation`, UUIDv5 chunk identity, `LifecycleEvent` outbox, `0003`. |
 | Phase 4 — Embedding & Vector Intelligence Engine | Complete | CPU `all-MiniLM-L6-v2`, Qdrant local persistence, `0004`, semantic search. |
 | Phase 4.1 — Retrieval Lifecycle Hardening & RAG Preparation | Complete | Zero silent truncation, `ResultHydrator`, KB scoping, `dry_run=true` reconcile, warmup (`checkpoint-phase-4-1`). |
-| Phase 5 — Core RAG & Generation Engine | Complete (Validated) | `0005` migration, grounded RAG, `LocalExtractiveProvider`, live-verified `GeminiGenerationProvider` (`gemini-3.5-flash-lite`), `PrivacyGate`, SSE streaming, conversations & citations (`verify_rag.py`, `verify_gemini.py`, `verify_gemini_rag.py`, `evaluate_rag.py`, `benchmark_rag.py`). |
-| Phase 5.1 — RAG Reliability & Privacy Hardening | Complete (Validated) | `0006` migration; strict first-item context budget; pre-publish evidence revalidation; truthful `TransmissionStatus`; per-retry quota accounting; sentence grounding; abstention `1.0` recall (**53 passed**). |
+| Phase 5 — Core RAG & Generation Engine | Complete (Validated) | `0005` migration, grounded RAG, `LocalExtractiveProvider`, live-verified `GeminiGenerationProvider` (`gemini-3.5-flash-lite`), `PrivacyGate`, SSE streaming, conversations & citations. |
+| Phase 5.1 — RAG Reliability & Privacy Hardening | Complete (Validated) | `0006` migration; strict first-item context budget; pre-publish evidence revalidation; truthful `TransmissionStatus`; `checkpoint-phase-5-1`. |
+| Phase 6 — OCR & Visual Intelligence Engine | Complete (Validated) | `0007` migration; PNG/JPEG/WebP safety & EXIF strip; external read-only Tesseract `v5.4.0.20240606` (`CER/WER=0.0`); CPU CLIP ViT-B/32 (`nexus_visual_v1`, `MRR=1.0`, `Recall@5=1.0`); dual-opt-in visual privacy gate (**60 passed**). |
 
 ## B. Detailed Phase Reports & Policies
 
-- Phase Reports: [PHASE_2_1_HARDENING_REPORT.md](PHASE_2_1_HARDENING_REPORT.md) | [PHASE_3_INGESTION_REPORT.md](PHASE_3_INGESTION_REPORT.md) | [PHASE_3_1_HARDENING_REPORT.md](PHASE_3_1_HARDENING_REPORT.md) | [PHASE_4_EMBEDDING_REPORT.md](PHASE_4_EMBEDDING_REPORT.md) | [PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md](PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md) | [PHASE_5_RAG_REPORT.md](PHASE_5_RAG_REPORT.md)
-- Architecture & Policies: [ARCHITECTURE.md](ARCHITECTURE.md) | [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md) | [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) | [API_REFERENCE.md](API_REFERENCE.md) | [GENERATION_PROVIDER_POLICY.md](GENERATION_PROVIDER_POLICY.md) | [PRIVACY_POLICY.md](PRIVACY_POLICY.md) | [MODEL_REGISTRY.md](MODEL_REGISTRY.md) | [VECTOR_INDEX_POLICY.md](VECTOR_INDEX_POLICY.md) | [RESOURCE_POLICY.md](RESOURCE_POLICY.md)
+- Phase Reports: [PHASE_2_1_HARDENING_REPORT.md](PHASE_2_1_HARDENING_REPORT.md) | [PHASE_3_INGESTION_REPORT.md](PHASE_3_INGESTION_REPORT.md) | [PHASE_3_1_HARDENING_REPORT.md](PHASE_3_1_HARDENING_REPORT.md) | [PHASE_4_EMBEDDING_REPORT.md](PHASE_4_EMBEDDING_REPORT.md) | [PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md](PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md) | [PHASE_5_RAG_REPORT.md](PHASE_5_RAG_REPORT.md) | [PHASE_5_1_RAG_HARDENING_REPORT.md](PHASE_5_1_RAG_HARDENING_REPORT.md) | [PHASE_6_VISUAL_INTELLIGENCE_REPORT.md](PHASE_6_VISUAL_INTELLIGENCE_REPORT.md)
+- Architecture & Policies: [ARCHITECTURE.md](ARCHITECTURE.md) | [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md) | [OCR_ARCHITECTURE.md](OCR_ARCHITECTURE.md) | [VISUAL_RETRIEVAL_ARCHITECTURE.md](VISUAL_RETRIEVAL_ARCHITECTURE.md) | [MULTIMODAL_RAG_ARCHITECTURE.md](MULTIMODAL_RAG_ARCHITECTURE.md) | [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) | [API_REFERENCE.md](API_REFERENCE.md) | [GENERATION_PROVIDER_POLICY.md](GENERATION_PROVIDER_POLICY.md) | [PRIVACY_POLICY.md](PRIVACY_POLICY.md) | [MODEL_REGISTRY.md](MODEL_REGISTRY.md) | [VECTOR_INDEX_POLICY.md](VECTOR_INDEX_POLICY.md) | [RESOURCE_POLICY.md](RESOURCE_POLICY.md)
 
 ## C. Database & Storage State
 
-- **Active Alembic Revision**: `0005_rag_generation_and_conversations` (`head`), `15` tables.
+- **Active Alembic Revision**: `0007_visual_intelligence_schema` (`head`), `19` SQLite tables (`18` domain + `alembic_version`).
 - **SQLite Integrity**: `PRAGMA integrity_check` = `[('ok',)]`; `PRAGMA foreign_key_check` = `[]`.
-- **Total Project Footprint**: `1,361,811,252` bytes (**`1.2683 GB`**) vs `3.0 GB` phase budget and `10.0 GB` overall cap:
-  - `.venv`: `1,265,116,877` B (`1206.509 MB`)
-  - `storage`: `93,644,718` B (`89.307 MB`, incl. `91,567,797` B pinned `all-MiniLM-L6-v2` model)
-  - `backend`: `1,711,205` B (`1.632 MB`), `tests`: `678,779` B (`0.647 MB`), `.git`: `466,933` B (`0.445 MB`), `scripts`: `105,407` B (`0.101 MB`), `docs`: `51,933` B (`0.050 MB`).
-- **`C:\` Free Storage**: `29.096 GB` (above `20.0 GB` reserve threshold).
-- **RAM (`check_environment.py`)**: `4.934 GB` free of `15.678 GB` (`68.5%` used).
+- **Total Project Footprint**: `1,990,235,208` bytes (**`1.8536 GB`**) vs `3.0 GB` phase budget and `10.0 GB` overall cap:
+  - `.venv`: `1,281,578,835` B (`1222.21 MB`)
+  - `storage`: `704,504,774` B (`671.87 MB`, incl. `608,776,251` B pinned CLIP ViT-B/32 & `91,567,797` B pinned MiniLM-L6-v2)
+  - `backend`: `2,322,495` B (`2.21 MB`), `tests`: `873,973` B (`0.83 MB`), `.git`: `702,271` B (`0.67 MB`), `scripts`: `170,520` B (`0.16 MB`), `docs`: `82,340` B (`0.08 MB`).
+- **`C:\` Free Storage**: `24.339 GB` (above `20.0 GB` reserve threshold).
+- **Available RAM**: `4.535 GB` free of `15.678 GB`.
 
-## D. Phase 6 Scope Boundary
+## D. Phase 7+ Scope Boundary
 
-Phases 6+ (OCR, images/CLIP, structured tables, audio/Whisper, video, hybrid BM25 + RRF reranking, knowledge graphs, and frontend) have **not** been implemented or installed.
+Phases 7+ (structured tables, audio/Whisper, video, hybrid BM25 + RRF reranking, knowledge graphs, and frontend) have **not** been implemented or installed.

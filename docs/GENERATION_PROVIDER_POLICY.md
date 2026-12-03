@@ -4,7 +4,7 @@
 
 | Provider ID | Kind | Model / Mode | Default Status | Key Required |
 |---|---|---|---|---|
-| `local` | Offline Deterministic | `extractive` (verbatim cited excerpts, no generative LLM weights) | `AVAILABLE` (default) | No |
+| `local` | Offline Deterministic | `extractive` / `visual_retrieval` (verbatim cited excerpts + CLIP visual matches, no VLM/LLM weights) | `AVAILABLE` (default) | No |
 | `gemini` | External API (`google-genai`) | `gemini-3.5-flash-lite` (`grounded_llm`) | `DISABLED` until opt-in + key | Yes (`GEMINI_API_KEY` or `NEXUS_GEMINI_API_KEY`) |
 
 ## Execution Policy & Safeguards

@@ -3,11 +3,16 @@
 ## Storage Engine & Collection Configuration
 
 - **Engine**: Single-owner persistent `qdrant-client` local storage at `storage/vectors/qdrant` (no Qdrant HTTP daemon or Docker container).
-- **Primary Collection**: `nexus_text_v1`
+- **Primary Text Collection**: `nexus_text_v1`
   - **Vector Size**: `384` (`float32`, L2 unit normalized)
   - **Distance Metric**: `Cosine`
   - **Policy Vector Cap**: `25,000` points (`NEXUS_QDRANT_MAX_VECTORS_POLICY`)
-- **Point Identity**: Deterministic `UUIDv5(NEXUS_VECTOR_POINT_NAMESPACE, f"{model_version}:{source_id}:{content_generation}:{chunk_id}")` making retries idempotent without duplicate vectors.
+- **Visual Collection (Phase 6)**: `nexus_visual_v1`
+  - **Vector Size**: `512` (`float32`, L2 unit normalized via CLIP ViT-B/32)
+  - **Distance Metric**: `Cosine`
+  - **Policy Vector Cap**: `10,000` points (`NEXUS_QDRANT_MAX_VISUAL_VECTORS_POLICY`)
+- **Cross-Space Separation**: `nexus_text_v1` (384-d MiniLM) and `nexus_visual_v1` (512-d CLIP) are never queried in the same vector request and raw scores across spaces are never merged or compared directly.
+- **Point Identity**: Deterministic `UUIDv5(NEXUS_VECTOR_POINT_NAMESPACE, ...)` guarantees idempotent retries across both text chunks (`VectorReference`) and visual assets (`VisualVectorReference`).
 
 ## Two-Phase Consistency Protocol
 

@@ -13,18 +13,23 @@ NEXUS is a local-first, resource-aware AI/ML knowledge intelligence engine built
 - **Phase 4**: Embedding & Vector Intelligence Engine (Complete)
 - **Phase 4.1**: Retrieval Lifecycle Hardening & RAG Preparation (Complete)
 - **Phase 5**: Core RAG & Generation Engine (Complete — Offline Extractive RAG & Live Gemini `gemini-3.5-flash-lite` Verified)
+- **Phase 5.1**: RAG Reliability & Privacy Hardening (Complete)
+- **Phase 6**: OCR & Visual Intelligence Engine (Complete — Tesseract OCR `v5.4.0.20240606`, CLIP ViT-B/32 `nexus_visual_v1`, Cross-Modal Search & Multimodal RAG)
 
-Phases 6+ (OCR, images/CLIP, tables, audio/Whisper, video, hybrid BM25 + RRF reranking, knowledge graphs, and frontend) remain deferred and are not installed.
+Phases 7+ (structured tables, audio/Whisper, video, hybrid BM25 + RRF reranking, knowledge graphs, and frontend) remain deferred and are not installed.
 
 ## Key Technical Specifications
 
 | Format / Component | Configuration / Limits | Backend Engine |
 |---|---|---|
 | PDF / DOCX / TXT / MD | 50 MB (<= 200p) / 20 MB / 5 MB / 5 MB | PyMuPDF, python-docx, UTF-8/UTF-16 |
+| Images (PNG / JPEG / WebP) | 10 MB, <= 20M pixels, single-frame, EXIF-stripped derivatives (`<=768px` / `<=256px`) | `Pillow 13.0.0`, `ImageValidator`, `ImagePreprocessor` |
+| Optical Character Recognition | `eng` (`175` DPI single-page render, `<=20` pages/job), pixel/PDF point word boxes | External read-only Tesseract `v5.4.0.20240606` + `pytesseract` |
 | Token-aware chunking | 200 tokens target / 30 overlap | `all-MiniLM-L6-v2` `tokenizer.json` |
-| Dense Embeddings & Vector Store | 384-d Cosine, L2 norm, `nexus_text_v1` (<= 25k policy cap) | CPU `all-MiniLM-L6-v2` + local Qdrant |
+| Text Vector Store | 384-d Cosine, L2 norm, `nexus_text_v1` (<= 25k policy cap) | CPU `all-MiniLM-L6-v2` + local Qdrant |
+| Visual Vector Store | 512-d Cosine, L2 norm, `nexus_visual_v1` (<= 10k policy cap) | CPU `openai/clip-vit-base-patch32` + local Qdrant |
 | Retrieval Hardening (Phase 4.1) | No silent truncation, `require_kb_scope=True`, offset scan, warmup | `ResultHydrator` + `ResourceGuard` |
-| Generation & Privacy (Phase 5) | Local extractive default; opt-in `gemini-3.5-flash-lite` | `LocalExtractiveProvider` / `google-genai` |
+| Generation & Privacy (Phase 5–6) | Local extractive/`visual_retrieval` default; opt-in Gemini (`allow_external_visual_generation=false`) | `LocalExtractiveProvider` / `google-genai` |
 | Budget Allocation | Current approved budget `3.0 GB` (project max `10.0 GB`) | `ResourceGuard` + `StorageManager` |
 
 ## Environment Setup & Dependency Installation (Windows PowerShell)
@@ -34,20 +39,23 @@ Phases 6+ (OCR, images/CLIP, tables, audio/Whisper, video, hybrid BM25 + RRF rer
 .\.venv\Scripts\Activate.ps1
 
 # Install locked dependencies (no cache, CPU-only PyTorch)
-.\.venv\Scripts\python.exe -m pip install --no-cache-dir -c requirements/constraints.txt -r requirements/dev.txt -r requirements/document.txt -r requirements/embedding.txt -r requirements/generation.txt
+.\.venv\Scripts\python.exe -m pip install --no-cache-dir -c requirements/constraints.txt -r requirements/dev.txt -r requirements/document.txt -r requirements/embedding.txt -r requirements/generation.txt -r requirements/vision.txt
 
 # Verify dependency consistency
 .\.venv\Scripts\python.exe -m pip check
 
-# Download & SHA-256 verify pinned MiniLM embedding artifacts explicitly
+# Download & SHA-256 verify pinned MiniLM & CLIP artifacts explicitly
 .\.venv\Scripts\python.exe scripts/download_embedding_model.py
 .\.venv\Scripts\python.exe scripts/verify_embedding_model.py
+.\.venv\Scripts\python.exe scripts/download_visual_model.py
+.\.venv\Scripts\python.exe scripts/verify_visual_model.py
+.\.venv\Scripts\python.exe scripts/verify_tesseract.py
 ```
 
 ## Database Migrations & Startup
 
 ```powershell
-# Apply Alembic migrations (through 0005_rag_generation_and_conversations)
+# Apply Alembic migrations (through 0007_visual_intelligence_schema)
 .\.venv\Scripts\python.exe -m alembic upgrade head
 
 # Start localhost-only backend
@@ -72,20 +80,26 @@ Swagger / OpenAPI documentation: `http://127.0.0.1:8000/docs`.
 .\.venv\Scripts\ruff.exe check backend scripts tests
 .\.venv\Scripts\python.exe scripts/verify_rag.py
 .\.venv\Scripts\python.exe scripts/verify_gemini.py
+.\.venv\Scripts\python.exe scripts/verify_ocr.py
+.\.venv\Scripts\python.exe scripts/verify_visual_search.py
+.\.venv\Scripts\python.exe scripts/verify_multimodal_rag.py
 .\.venv\Scripts\python.exe scripts/evaluate_rag.py
+.\.venv\Scripts\python.exe scripts/evaluate_ocr.py
+.\.venv\Scripts\python.exe scripts/evaluate_visual_retrieval.py
 .\.venv\Scripts\python.exe scripts/benchmark_rag.py
+.\.venv\Scripts\python.exe scripts/benchmark_vision.py
 .\.venv\Scripts\python.exe scripts/check_environment.py
 ```
 
 ## Documentation Index
 
-- [Architecture](docs/ARCHITECTURE.md) | [RAG Architecture](docs/RAG_ARCHITECTURE.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
+- [Architecture](docs/ARCHITECTURE.md) | [RAG Architecture](docs/RAG_ARCHITECTURE.md) | [OCR Architecture](docs/OCR_ARCHITECTURE.md) | [Visual Retrieval](docs/VISUAL_RETRIEVAL_ARCHITECTURE.md) | [Multimodal RAG](docs/MULTIMODAL_RAG_ARCHITECTURE.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
 - [API Reference](docs/API_REFERENCE.md) | [Provider Policy](docs/GENERATION_PROVIDER_POLICY.md) | [Privacy Policy](docs/PRIVACY_POLICY.md)
-- [Resource Policy](docs/RESOURCE_POLICY.md) | [Roadmap](docs/ROADMAP.md) | [Implementation Report](docs/IMPLEMENTATION_REPORT.md)
-- Phase Reports: [4.1 Hardening](docs/PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md) | [5 RAG Report](docs/PHASE_5_RAG_REPORT.md)
+- [Model Registry](docs/MODEL_REGISTRY.md) | [Vector Index Policy](docs/VECTOR_INDEX_POLICY.md) | [Resource Policy](docs/RESOURCE_POLICY.md) | [Roadmap](docs/ROADMAP.md) | [Implementation Report](docs/IMPLEMENTATION_REPORT.md)
+- Phase Reports: [4.1 Hardening](docs/PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md) | [5 RAG Report](docs/PHASE_5_RAG_REPORT.md) | [5.1 Hardening](docs/PHASE_5_1_RAG_HARDENING_REPORT.md) | [6 Visual Intelligence](docs/PHASE_6_VISUAL_INTELLIGENCE_REPORT.md)
 
 ## Known Limitations
 
 - Local single-user localhost backend only; no authentication or multi-tenant isolation.
-- Scanned image-only PDFs are flagged `OCR_REQUIRED` without fabricating text; OCR belongs to Phase 6.
+- Local offline multimodal mode returns CLIP-retrieved visual matches and OCR text without deep local VLM image synthesis.
 - Resource safeguards operate at the application level and cannot restrict external OS processes.

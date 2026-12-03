@@ -1,4 +1,4 @@
-# NEXUS RAG Architecture (Phase 4.1 + Phase 5)
+# NEXUS RAG Architecture (Phases 4.1–6)
 
 ## Pipeline Flow
 
@@ -45,4 +45,4 @@ flowchart TD
 ## Known Limitations
 
 - **Structural vs Semantic Grounding**: `GroundingValidator` verifies citation identifier validity, KB scope, claim presence, and exact quoted substrings (`PARTIALLY_SUPPORTED` warnings), but offline mode does not perform NLI semantic entailment verification over paraphrased LLM claims.
-- **Extractive Mode Nuance & Threshold Sensitivity**: `LocalExtractiveProvider` returns cited verbatim excerpts rather than abstractive synthesis; with `rag_min_evidence_score=0.25–0.35`, out-of-domain questions sharing technical terms (e.g., `"NEXUS"`) may still retrieve high-overlap lexical passages unless filtered by a generative sufficiency judge (`missed_abstentions: 2/10` observed in `evaluate_rag.py`).
+- **Phase 6 Multimodal Extensions**: See [MULTIMODAL_RAG_ARCHITECTURE.md](MULTIMODAL_RAG_ARCHITECTURE.md) for separate MiniLM (`[E#]`) & CLIP (`[V#]`) retrieval, dual-key visual privacy gating (`NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION`), local `visual_retrieval` mode, and pre-publish `VisualAsset` revalidation.
