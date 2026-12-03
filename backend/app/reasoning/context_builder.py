@@ -10,6 +10,7 @@ from typing import Any
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import ContextBudgetExceededError, ImageValidationError
 from backend.app.providers.contracts import (
+    PromptAudioEvidence,
     PromptEvidence,
     PromptStructuredEvidence,
     PromptVisualEvidence,
@@ -42,6 +43,9 @@ class BuiltContext:
     structured_evidences: list[PromptStructuredEvidence] = field(default_factory=list)
     structured_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
     structured_payload_bytes: int = 0
+    audio_evidences: list[PromptAudioEvidence] = field(default_factory=list)
+    audio_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
+    audio_payload_bytes: int = 0
 
     @property
     def combined_evidence_map(self) -> dict[str, dict[str, Any]]:
@@ -64,6 +68,10 @@ class BuiltContext:
             )
             annotated["modality"] = "structured"
             merged[tid] = annotated
+        for aid, aitem in self.audio_evidence_map.items():
+            annotated = dict(aitem)
+            annotated["modality"] = "audio_transcript"
+            merged[aid] = annotated
         return merged
 
 
@@ -87,6 +95,7 @@ class ContextBuilder:
         system_instructions: str,
         selected_visual_candidates: list[dict[str, Any]] | None = None,
         selected_structured_candidates: list[dict[str, Any]] | None = None,
+        selected_audio_candidates: list[dict[str, Any]] | None = None,
     ) -> BuiltContext:
         budget = self._settings.generation_max_input_tokens
         max_chars = self._settings.rag_max_context_chars
@@ -297,14 +306,89 @@ class ContextBuilder:
             prompt_struct_evidences.append(pse)
             struct_evidence_map[tid] = titem
 
+        audio_cands = list(selected_audio_candidates or [])
+        prompt_audio_evidences: list[PromptAudioEvidence] = []
+        audio_evidence_map: dict[str, dict[str, Any]] = {}
+        audio_payload_bytes = 0
+        max_audio_items = self._settings.rag_max_audio_evidence
+        max_audio_bytes = self._settings.audio_external_max_payload_bytes
+        next_a_idx = 1
+
+        for aitem in audio_cands[:max_audio_items]:
+            atext = str(aitem.get("text") or "").strip()
+            if not atext:
+                continue
+            apayload = json.dumps(
+                {
+                    "source_filename": aitem.get("source_filename"),
+                    "display_range": aitem.get("display_range"),
+                    "start_ms": aitem.get("start_ms"),
+                    "end_ms": aitem.get("end_ms"),
+                    "language": aitem.get("language"),
+                    "text": atext,
+                },
+                ensure_ascii=False,
+            )
+            a_bytes = len(apayload.encode("utf-8"))
+            a_tokens = self._approx_tokens(atext) + _EVIDENCE_METADATA_TOKENS
+            a_chars = len(atext)
+            if (used_tokens + a_tokens > budget) or (used_chars + a_chars > max_chars):
+                warnings.append(
+                    f"Skipped audio excerpt '{aitem.get('source_filename')}' "
+                    f"({aitem.get('display_range')}) to respect token/char budget."
+                )
+                continue
+            if audio_payload_bytes + a_bytes > max_audio_bytes:
+                warnings.append(
+                    f"Excluded audio excerpt '{aitem.get('source_filename')}' to stay within "
+                    f"{max_audio_bytes} byte external audio transcript payload cap."
+                )
+                continue
+            aid = f"A{next_a_idx}"
+            next_a_idx += 1
+            used_tokens += a_tokens
+            used_chars += a_chars
+            audio_payload_bytes += a_bytes
+            pae = PromptAudioEvidence(
+                evidence_id=aid,
+                audio_asset_id=str(aitem["audio_asset_id"]),
+                transcript_id=str(aitem["audio_transcript_id"]),
+                source_id=str(aitem["source_id"]),
+                chunk_id=aitem.get("chunk_id"),
+                source_filename=str(aitem["source_filename"]),
+                content_generation=int(aitem["content_generation"]),
+                index_generation=int(
+                    aitem.get("active_index_generation", aitem["content_generation"])
+                ),
+                content_hash=str(
+                    aitem.get("chunk_content_hash") or aitem.get("audio_transcript_id") or ""
+                ),
+                start_ms=int(aitem.get("start_ms") or 0),
+                end_ms=int(aitem.get("end_ms") or 0),
+                display_range=str(aitem.get("display_range") or "00:00\u201300:00"),
+                text=atext,
+                score=float(aitem.get("score") or 0.0),
+                segment_ids=list(aitem.get("audio_segment_ids") or []),
+                language=aitem.get("language"),
+                model_id=aitem.get("model_id"),
+                model_revision=aitem.get("model_revision"),
+                timing_provenance=aitem.get("timing_provenance"),
+                processing_completeness=str(aitem.get("processing_completeness") or "FULL"),
+            )
+            prompt_audio_evidences.append(pae)
+            audio_evidence_map[aid] = aitem
+
         token_method = (
             _MULTIMODAL_TOKEN_ESTIMATION_METHOD
             if prompt_visual_evidences
             else _TOKEN_ESTIMATION_METHOD
         )
 
-        if (selected_candidates or visual_cands or struct_cands) and not (
-            prompt_evidences or prompt_visual_evidences or prompt_struct_evidences
+        if (selected_candidates or visual_cands or struct_cands or audio_cands) and not (
+            prompt_evidences
+            or prompt_visual_evidences
+            or prompt_struct_evidences
+            or prompt_audio_evidences
         ):
             raise ContextBudgetExceededError(
                 "All retrieved evidence passages exceed the configured input context budget.",
@@ -348,4 +432,7 @@ class ContextBuilder:
             structured_evidences=prompt_struct_evidences,
             structured_evidence_map=struct_evidence_map,
             structured_payload_bytes=struct_payload_bytes,
+            audio_evidences=prompt_audio_evidences,
+            audio_evidence_map=audio_evidence_map,
+            audio_payload_bytes=audio_payload_bytes,
         )

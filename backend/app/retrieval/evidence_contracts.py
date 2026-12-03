@@ -36,6 +36,10 @@ class RetrievedEvidence:
     line_start: int | None = None
     line_end: int | None = None
     bounding_box: dict[str, Any] | list[float] | None = None
+    audio_asset_id: str | None = None
+    audio_transcript_id: str | None = None
+    audio_start_ms: int | None = None
+    audio_end_ms: int | None = None
     extraction_completeness: str = "COMPLETE"
     ocr_required: bool = False
     processing_warnings: list[str] = field(default_factory=list)
@@ -66,6 +70,10 @@ class RetrievedEvidence:
             "line_start": self.line_start,
             "line_end": self.line_end,
             "bounding_box": self.bounding_box,
+            "audio_asset_id": self.audio_asset_id,
+            "audio_transcript_id": self.audio_transcript_id,
+            "audio_start_ms": self.audio_start_ms,
+            "audio_end_ms": self.audio_end_ms,
             "normalized_start_offset": self.normalized_start_offset,
             "normalized_end_offset": self.normalized_end_offset,
             "extraction_completeness": self.extraction_completeness,

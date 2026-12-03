@@ -9,6 +9,7 @@ from typing import Any
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
+    ExternalAudioNotAuthorizedError,
     ExternalGenerationNotAuthorizedError,
     ExternalStructuredNotAuthorizedError,
     ExternalVisualNotAuthorizedError,
@@ -184,6 +185,52 @@ class PrivacyGate:
             )
         return True
 
+    def evaluate_external_audio_transcript_request(
+        self,
+        *,
+        requested_provider: str,
+        request_allows_external: bool,
+        request_allows_external_audio_transcript: bool,
+        request_allows_raw_audio: bool = False,
+        audio_payload_bytes: int = 0,
+    ) -> bool:
+        """Enforce privacy policy preventing unapproved external transcript/raw-audio egress."""
+        norm_provider = (requested_provider or "local").strip().lower()
+        if norm_provider == "local":
+            return False
+        if request_allows_raw_audio or self._settings.allow_external_raw_audio:
+            raise ExternalAudioNotAuthorizedError(
+                "External transmission of raw audio binaries is strictly prohibited.",
+                details={"provider": norm_provider, "raw_audio_blocked": True},
+            )
+        if not (request_allows_external and self._settings.allow_external_generation):
+            raise ExternalAudioNotAuthorizedError(
+                "External generation authorization is required before transmitting audio "
+                "transcript excerpts.",
+                details={"provider": norm_provider},
+            )
+        if not request_allows_external_audio_transcript:
+            raise ExternalAudioNotAuthorizedError(
+                "Per-request audio transcript transmission consent is required "
+                "(allow_external_audio_transcript_generation=true).",
+                details={"provider": norm_provider, "per_request_audio_opt_in": False},
+            )
+        if not self._settings.allow_external_audio_transcript_generation:
+            raise ExternalAudioNotAuthorizedError(
+                "External audio transcript transmission is disabled by "
+                "NEXUS_ALLOW_EXTERNAL_AUDIO_TRANSCRIPT_GENERATION=false.",
+                details={"provider": norm_provider, "config_audio_transcript_enabled": False},
+            )
+        if audio_payload_bytes > self._settings.audio_external_max_payload_bytes:
+            raise ExternalAudioNotAuthorizedError(
+                "External audio transcript payload exceeds configured privacy byte ceiling.",
+                details={
+                    "audio_payload_bytes": audio_payload_bytes,
+                    "max_payload_bytes": self._settings.audio_external_max_payload_bytes,
+                },
+            )
+        return True
+
     def minimize_evidence_for_external(
         self, evidences: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
@@ -197,6 +244,26 @@ class PrivacyGate:
                     "page_number": ev.get("page_number"),
                     "heading_path": ev.get("heading_path") or [],
                     "text": ev["text"],
+                }
+            )
+        return minimized
+
+    def minimize_audio_evidence_for_external(
+        self, audio_evidences: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Strip filesystem paths, internal asset paths, and raw audio bytes from audio excerpts."""
+        minimized: list[dict[str, Any]] = []
+        for ev in audio_evidences:
+            minimized.append(
+                {
+                    "evidence_id": ev["evidence_id"],
+                    "source_filename": ev.get("source_filename", "audio"),
+                    "modality": "audio_transcript",
+                    "display_range": ev.get("display_range"),
+                    "start_ms": ev.get("start_ms"),
+                    "end_ms": ev.get("end_ms"),
+                    "language": ev.get("language"),
+                    "text": ev.get("text", ""),
                 }
             )
         return minimized

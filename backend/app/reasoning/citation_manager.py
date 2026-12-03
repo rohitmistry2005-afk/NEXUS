@@ -6,11 +6,12 @@ import json
 import re
 from typing import Any
 
+from backend.app.audio.contracts import format_timestamp_range
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import CitationValidationError
 from backend.app.providers.contracts import StructuredGenerationPayload
 
-_INLINE_EID_RE = re.compile(r"\[?([EVT]\d+)\]?")
+_INLINE_EID_RE = re.compile(r"\[?([EVTA]\d+)\]?")
 
 
 class CitationManager:
@@ -40,8 +41,8 @@ class CitationManager:
                     seen.add(eid)
                     cited.append(eid)
 
-        # Also inspect inline [E#] / [V#] / [T#] tags in answer text
-        for match in re.finditer(r"\[([EVT]\d+)\]", payload.answer):
+        # Also inspect inline [E#] / [V#] / [T#] / [A#] tags in answer text
+        for match in re.finditer(r"\[([EVTA]\d+)\]", payload.answer):
             eid = match.group(1).upper()
             if eid not in evidence_map:
                 invalid.append(eid)
@@ -139,6 +140,79 @@ class CitationManager:
                         "cell_references_json": cell_refs,
                         "extraction_method": ev.get("extraction_method"),
                         "coordinate_space": None,
+                        "model_revision": ev.get("model_revision"),
+                    }
+                )
+                continue
+
+            is_audio = (
+                eid.startswith("A")
+                or ev.get("modality") == "audio_transcript"
+                or ("audio_asset_id" in ev and ev.get("audio_asset_id") is not None)
+            )
+            if is_audio:
+                audio_asset_id = str(ev["audio_asset_id"])
+                chunk_or_seg = str(ev.get("chunk_id") or ev.get("audio_transcript_id") or "")
+                dedup_key = (
+                    "audio_transcript",
+                    str(ev["source_id"]),
+                    f"{audio_asset_id}:{chunk_or_seg}",
+                )
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+
+                raw_text = str(ev.get("text") or "").strip()
+                excerpt = raw_text[:max_excerpt] if len(raw_text) > max_excerpt else raw_text
+                s_ms = int(ev.get("start_ms") or ev.get("audio_start_ms") or 0)
+                e_ms = int(ev.get("end_ms") or ev.get("audio_end_ms") or s_ms)
+                disp = str(ev.get("display_range") or format_timestamp_range(s_ms, e_ms))
+                seg_ids = list(ev.get("audio_segment_ids") or [])
+                location = {
+                    "audio_asset_id": audio_asset_id,
+                    "audio_transcript_id": ev.get("audio_transcript_id"),
+                    "start_ms": s_ms,
+                    "end_ms": e_ms,
+                    "display_range": disp,
+                    "language": ev.get("language"),
+                    "timing_provenance": ev.get("timing_provenance"),
+                    "processing_completeness": ev.get("processing_completeness"),
+                    "model_id": ev.get("model_id"),
+                }
+                rows.append(
+                    {
+                        "message_id": message_id,
+                        "conversation_id": conversation_id,
+                        "knowledge_base_id": knowledge_base_id,
+                        "source_id": str(ev["source_id"]),
+                        "chunk_id": ev.get("chunk_id"),
+                        "evidence_identifier": eid,
+                        "content_generation": int(ev["content_generation"]),
+                        "index_generation": int(
+                            ev.get("active_index_generation", ev["content_generation"])
+                        ),
+                        "content_hash": str(
+                            ev.get("chunk_content_hash") or ev.get("audio_transcript_id") or ""
+                        ),
+                        "source_filename": str(ev["source_filename"]),
+                        "source_location_json": location,
+                        "content_unit_references_json": list(
+                            ev.get("contributing_content_unit_ids") or []
+                        ),
+                        "supporting_excerpt": excerpt,
+                        "similarity_score": float(ev.get("score") or 0.0),
+                        "availability_status": "AVAILABLE",
+                        "modality": "audio_transcript",
+                        "visual_asset_id": None,
+                        "audio_asset_id": audio_asset_id,
+                        "audio_transcript_id": ev.get("audio_transcript_id"),
+                        "audio_start_ms": s_ms,
+                        "audio_end_ms": e_ms,
+                        "audio_segment_ids_json": seg_ids,
+                        "extraction_method": (
+                            ev.get("timing_provenance") or "whisper_segment_timestamps"
+                        ),
+                        "coordinate_space": "AUDIO_MS",
                         "model_revision": ev.get("model_revision"),
                     }
                 )

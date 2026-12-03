@@ -18,6 +18,7 @@ from backend.app.core.logging import get_logger
 from backend.app.core.security import sanitize_filename
 from backend.app.core.storage_manager import StorageManager
 from backend.app.database.models.source import Source
+from backend.app.database.repositories.audio_repository import AudioRepository
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
@@ -198,6 +199,9 @@ class SourceService:
                 if tbl.vector_point_id and tbl.vector_point_id not in point_ids:
                     point_ids.append(tbl.vector_point_id)
             self._structured_repo.mark_stale_for_source(session, source_id=source_id)
+            audio_stale_count = AudioRepository().mark_stale_for_source(
+                session, source_id=source_id
+            )
             visual_point_ids = self._visual_repo.mark_vector_refs_stale(
                 session, source_id=source_id, exclude_generation=None
             )
@@ -231,6 +235,20 @@ class SourceService:
                     },
                 )
                 vec_outbox_id = vec_evt.id
+                if audio_stale_count > 0:
+                    LifecycleService().record_event(
+                        session,
+                        source_id=source.id,
+                        knowledge_base_id=kb_id,
+                        content_generation=prev_gen,
+                        event_type=LifecycleEventType.AUDIO_VECTOR_DELETION_REQUESTED,
+                        payload={
+                            "collection_name": self._storage.settings.qdrant_collection_name,
+                            "deleted_source_id": source.id,
+                            "point_ids": point_ids,
+                            "delete_all_for_source": True,
+                        },
+                    )
             if visual_point_ids:
                 LifecycleService().record_event(
                     session,
@@ -274,6 +292,12 @@ class SourceService:
                     ) from exc
 
         VisualAssetManager(self._storage.settings).cleanup_source_files(kb_id, source_id)
+        for audio_dir in (
+            self._storage.settings.resolved_processed_dir / "audio" / kb_id / source_id,
+            self._storage.settings.resolved_tmp_dir / "audio" / source_id,
+        ):
+            if audio_dir.exists() and audio_dir.is_dir():
+                shutil.rmtree(audio_dir, ignore_errors=True)
 
         vector_cleaned = False
         visual_cleaned = False
@@ -304,26 +328,33 @@ class SourceService:
             source = self._source_repo.get_by_id(session, source_id)
             if source is not None:
                 prev_gen = source.content_generation
-                if vector_cleaned and point_ids:
-                    self._vec_repo.delete_by_point_ids(
-                        session,
-                        collection_name=self._vector_store.collection_name,  # type: ignore[union-attr]
-                        point_ids=point_ids,
-                    )
-                    if vec_outbox_id is not None:
-                        for pending_evt in self._lifecycle_repo.list_pending(session, limit=200):
-                            if pending_evt.id == vec_outbox_id:
-                                self._lifecycle_repo.mark_completed(session, pending_evt)
-                                break
-                    LifecycleService().record_event(
-                        session,
-                        source_id=None,
-                        knowledge_base_id=kb_id,
-                        content_generation=prev_gen,
-                        event_type=LifecycleEventType.VECTOR_CLEANUP_COMPLETED,
-                        payload={"deleted_source_id": source_id, "point_count": len(point_ids)},
-                        status="COMPLETED",
-                    )
+                if vector_cleaned:
+                    if point_ids:
+                        self._vec_repo.delete_by_point_ids(
+                            session,
+                            collection_name=self._vector_store.collection_name,  # type: ignore[union-attr]
+                            point_ids=point_ids,
+                        )
+                    for pending_evt in self._lifecycle_repo.list_pending(session, limit=200):
+                        if pending_evt.id == vec_outbox_id or (
+                            pending_evt.source_id == source_id
+                            and pending_evt.event_type
+                            in (
+                                LifecycleEventType.VECTOR_DELETION_REQUESTED.value,
+                                LifecycleEventType.AUDIO_VECTOR_DELETION_REQUESTED.value,
+                            )
+                        ):
+                            self._lifecycle_repo.mark_completed(session, pending_evt)
+                    if point_ids:
+                        LifecycleService().record_event(
+                            session,
+                            source_id=None,
+                            knowledge_base_id=kb_id,
+                            content_generation=prev_gen,
+                            event_type=LifecycleEventType.VECTOR_CLEANUP_COMPLETED,
+                            payload={"deleted_source_id": source_id, "point_count": len(point_ids)},
+                            status="COMPLETED",
+                        )
                 if visual_cleaned and visual_point_ids:
                     for pending_evt in self._lifecycle_repo.list_pending(session, limit=200):
                         if (

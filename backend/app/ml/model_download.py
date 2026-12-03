@@ -484,3 +484,197 @@ def verify_local_visual_model(settings: Settings) -> ModelVerificationResult:
         model_weights_sha256=manifest.get("weights_sha256"),
         tokenizer_sha256=manifest.get("tokenizer_sha256"),
     )
+
+
+REQUIRED_WHISPER_FILES = (
+    "config.json",
+    "generation_config.json",
+    "preprocessor_config.json",
+    "model.safetensors",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+    "merges.txt",
+    "normalizer.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+)
+
+
+def get_audio_model_dir(settings: Settings) -> Path:
+    """Return project-scoped directory for the configured Whisper Tiny model."""
+    return (
+        settings.resolved_model_cache_dir / "audio" / settings.whisper_model_name
+    ).resolve()
+
+
+def download_audio_model(
+    settings: Settings,
+    *,
+    resource_guard: ResourceGuard | None = None,
+    force: bool = False,
+) -> ModelVerificationResult:
+    """Download pinned safetensors + config files for openai/whisper-tiny."""
+    settings.ensure_storage_directories()
+    settings.configure_process_ml_caches()
+
+    guard = resource_guard or ResourceGuard(settings, StorageManager(settings))
+    evaluation = guard.evaluate(
+        estimated_peak_storage_bytes=200 * 1024 * 1024,
+        is_storage_intensive=True,
+        is_optional_download=True,
+        force_refresh=True,
+    )
+    if not evaluation.allowed:
+        raise ResourceLimitError(
+            evaluation.primary_explanation,
+            details={"reason_code": evaluation.primary_reason_code},
+        )
+
+    model_dir = get_audio_model_dir(settings)
+    model_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = model_dir / "manifest.json"
+
+    if not force and manifest_path.is_file():
+        existing = verify_local_audio_model(settings)
+        if existing.verified:
+            return existing
+
+    from huggingface_hub import hf_hub_download
+
+    repo_id = settings.whisper_model_id
+    revision = settings.whisper_model_revision
+
+    for rel_path in REQUIRED_WHISPER_FILES:
+        target_path = model_dir / rel_path
+        if not force and target_path.is_file() and target_path.stat().st_size > 0:
+            continue
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        hf_hub_download(
+            repo_id=repo_id,
+            filename=rel_path,
+            revision=revision,
+            local_dir=str(model_dir),
+        )
+
+    hf_meta_cache = model_dir / ".cache"
+    if hf_meta_cache.exists():
+        shutil.rmtree(hf_meta_cache, ignore_errors=True)
+
+    files_manifest: dict[str, dict[str, Any]] = {}
+    total_size = 0
+    for rel_path in REQUIRED_WHISPER_FILES:
+        file_path = model_dir / rel_path
+        if not file_path.is_file():
+            raise EmbeddingModelUnavailableError(
+                f"Downloaded audio model is missing required file '{rel_path}'.",
+                details={"model_dir": str(model_dir)},
+            )
+        size_bytes = file_path.stat().st_size
+        total_size += size_bytes
+        files_manifest[rel_path] = {
+            "size_bytes": size_bytes,
+            "sha256": compute_file_sha256(file_path),
+        }
+
+    manifest_payload = {
+        "model_id": settings.whisper_model_name,
+        "repo_id": repo_id,
+        "revision": revision,
+        "model_version": settings.whisper_model_version,
+        "license": "apache-2.0",
+        "modality": "audio_asr",
+        "device": "cpu",
+        "expected_sample_rate": settings.audio_target_sample_rate,
+        "max_window_seconds": settings.whisper_window_seconds,
+        "use_safetensors": True,
+        "timestamps_supported": True,
+        "tokenizer_sha256": files_manifest["tokenizer.json"]["sha256"],
+        "weights_sha256": files_manifest["model.safetensors"]["sha256"],
+        "total_size_bytes": total_size,
+        "downloaded_at_utc": datetime.now(UTC).isoformat(),
+        "verification_status": "VERIFIED",
+        "files": files_manifest,
+    }
+    manifest_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
+    return verify_local_audio_model(settings)
+
+
+def verify_local_audio_model(settings: Settings) -> ModelVerificationResult:
+    """Verify local Whisper Tiny model files exist, match manifest SHA-256, & use safetensors."""
+    model_dir = get_audio_model_dir(settings)
+    manifest_path = model_dir / "manifest.json"
+    if not model_dir.is_dir() or not manifest_path.is_file():
+        return ModelVerificationResult(
+            verified=False,
+            status="NOT_INSTALLED",
+            model_dir=model_dir,
+            manifest_path=manifest_path,
+            reason="Audio Whisper Tiny model directory or manifest.json is not present.",
+        )
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return ModelVerificationResult(
+            verified=False,
+            status="UNAVAILABLE",
+            model_dir=model_dir,
+            manifest_path=manifest_path,
+            reason=f"Audio manifest JSON unreadable: {exc}",
+        )
+
+    if manifest.get("revision") != settings.whisper_model_revision:
+        return ModelVerificationResult(
+            verified=False,
+            status="UNAVAILABLE",
+            model_dir=model_dir,
+            manifest_path=manifest_path,
+            reason="Audio manifest revision does not match configured whisper_model_revision.",
+        )
+
+    files = manifest.get("files") or {}
+    if not isinstance(files, dict) or not files:
+        return ModelVerificationResult(
+            verified=False,
+            status="UNAVAILABLE",
+            model_dir=model_dir,
+            manifest_path=manifest_path,
+            reason="Audio manifest contains no verified file entries.",
+        )
+
+    total_size = 0
+    for rel_path in REQUIRED_WHISPER_FILES:
+        entry = files.get(rel_path)
+        file_path = model_dir / rel_path
+        if not entry or not file_path.is_file():
+            return ModelVerificationResult(
+                verified=False,
+                status="UNAVAILABLE",
+                model_dir=model_dir,
+                manifest_path=manifest_path,
+                reason=f"Missing required audio model file '{rel_path}'.",
+            )
+        actual_size = file_path.stat().st_size
+        actual_sha = compute_file_sha256(file_path)
+        if actual_size != entry.get("size_bytes") or actual_sha != entry.get("sha256"):
+            return ModelVerificationResult(
+                verified=False,
+                status="UNAVAILABLE",
+                model_dir=model_dir,
+                manifest_path=manifest_path,
+                reason=f"Checksum or size mismatch for audio file '{rel_path}'.",
+            )
+        total_size += actual_size
+
+    return ModelVerificationResult(
+        verified=True,
+        status="VERIFIED",
+        model_dir=model_dir,
+        manifest_path=manifest_path,
+        reason="All audio Whisper Tiny files and manifest SHA-256 checksums verified.",
+        file_count=len(REQUIRED_WHISPER_FILES),
+        total_size_bytes=total_size,
+        model_weights_sha256=manifest.get("weights_sha256"),
+        tokenizer_sha256=manifest.get("tokenizer_sha256"),
+    )

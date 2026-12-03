@@ -1,0 +1,2 @@
+# Phase 8 bounded audio decoding dependency (binary wheel with bundled FFmpeg codecs)
+av==19.0.2

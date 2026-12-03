@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from fastapi import Request
 
+from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.table_search import TableSearchService
+from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
 from backend.app.services.generation_manager import GenerationManager
@@ -74,3 +76,11 @@ def get_structured_service(request: Request) -> StructuredService:
 
 def get_table_search_service(request: Request) -> TableSearchService:
     return request.app.state.container.table_search_service
+
+
+def get_audio_service(request: Request) -> AudioService:
+    return request.app.state.container.audio_service
+
+
+def get_audio_search_service(request: Request) -> AudioSearchService:
+    return request.app.state.container.audio_search_service

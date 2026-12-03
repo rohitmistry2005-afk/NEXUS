@@ -9,8 +9,11 @@ from pathlib import Path
 
 import pymupdf
 
+from backend.app.audio.audio_validator import AudioValidator
+from backend.app.audio.contracts import SUPPORTED_AUDIO_EXTENSIONS
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
+    AudioValidationError,
     DocumentPageLimitExceededError,
     DocumentTooLargeError,
     EmptyDocumentError,
@@ -38,6 +41,7 @@ SUPPORTED_EXTENSIONS: dict[str, tuple[str, str]] = {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ),
     **{ext: ("image", mime) for ext, mime in SUPPORTED_IMAGE_EXTENSIONS.items()},
+    **{ext: ("audio", mime) for ext, mime in SUPPORTED_AUDIO_EXTENSIONS.items()},
 }
 
 _UNSAFE_ARCHIVE_SUFFIXES = {
@@ -84,6 +88,7 @@ class DocumentValidator:
             "csv": self._settings.max_csv_size_mb,
             "tsv": self._settings.max_csv_size_mb,
             "xlsx": self._settings.max_xlsx_size_mb,
+            "audio": self._settings.max_audio_upload_mb,
         }
         return int(mb_map[document_type] * 1024 * 1024)
 
@@ -108,6 +113,11 @@ class DocumentValidator:
         if doc_type in ("csv", "tsv", "xlsx") and not self._settings.structured_enabled:
             raise UnsupportedDocumentTypeError(
                 "Structured spreadsheet upload is disabled because NEXUS_STRUCTURED_ENABLED=false.",
+                details={"extension": ext},
+            )
+        if doc_type == "audio" and not self._settings.audio_enabled:
+            raise UnsupportedDocumentTypeError(
+                "Audio upload is disabled because NEXUS_AUDIO_ENABLED=false.",
                 details={"extension": ext},
             )
         return ext, doc_type, canonical_mime
@@ -139,6 +149,21 @@ class DocumentValidator:
             return self._validate_docx(file_path, ext, canonical_mime, size_bytes)
         if doc_type == "image":
             return self._validate_image(file_path, ext, canonical_mime, size_bytes)
+        if doc_type == "audio":
+            try:
+                meta = AudioValidator(self._settings).validate_audio_file(
+                    file_path, original_filename=original_filename
+                )
+            except AudioValidationError as exc:
+                raise InvalidDocumentFormatError(exc.message, details=exc.details) from exc
+            return ValidationReport(
+                document_type="audio",
+                canonical_media_type=meta.media_type or canonical_mime,
+                file_extension=ext,
+                file_size_bytes=size_bytes,
+                page_count=1,
+                warnings=meta.warnings,
+            )
         if doc_type in ("csv", "tsv"):
             from backend.app.structured.csv_processor import decode_delimited_bytes
 

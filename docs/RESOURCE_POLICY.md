@@ -30,3 +30,4 @@
 
 - Summing RSS across parent and child processes on Windows may double-count shared DLLs/Python runtime binaries.
 - Application-level safeguards govern NEXUS processes only and cannot restrain external OS software.
+- **Phase 8 Audio Bounds**: Peak project storage footprint after installing `av==19.0.2` (`~68 MiB` unpacked) and verified `openai/whisper-tiny` (`155,434,424` B) is `2.0697 GiB` (`2,222,309,224` B) vs the `3.0 GB` budget (`10.0 GB` ceiling); decoded windows stream incrementally (`30 s` / `2 s` overlap, `max_audio_duration_seconds=1800`, `max_audio_upload_mb=50`, `max_active_models=1`, `622.41 MB` measured peak RSS).

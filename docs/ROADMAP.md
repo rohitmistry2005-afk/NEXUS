@@ -16,7 +16,7 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 5.1 | RAG Reliability & Privacy Hardening | Complete (Validated — `0006`, Context Budgets, Revalidation, Transmission Audit) |
 | Phase 6 | OCR & Visual Intelligence | Complete (Validated — `0007` + `0008` Phase 6.1 hardening, Tesseract OCR `v5.4.0`, CLIP ViT-B/32 `nexus_visual_v1`, Multimodal Search & Live Visual RAG) |
 | Phase 7 | Structured Data & Table Intelligence | Complete (Validated — `0009` + `0010` Phase 7.1 hardening, CSV/TSV/XLSX/PDF/DOCX Tables, Exact Decimal & ID Semantics, Batched Analytics & Lineage, `[T#]`/`C#` RAG) |
-| Phase 8 | Audio Intelligence | Pending |
+| Phase 8 | Audio Intelligence | Complete (Validated — `0011`, PyAV `av==19.0.2`, Local CPU Whisper Tiny, Timestamped Audio Search & `[A#]` RAG) |
 | Phase 9 | Video Intelligence | Pending |
 | Phase 10 | Hybrid Retrieval & Reranking | Pending |
 | Phase 11 | ML Query Classification & Routing | Pending |
@@ -27,7 +27,7 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 16 | Full-Stack Integration, Security & Testing | Pending |
 | Phase 17 | Documentation & Deployment | Pending |
 
-## Completed Milestones (Phases 0–7)
+## Completed Milestones (Phases 0–8)
 
 1. **Phase 0**: Hardware audit, isolated `.venv`, minimal dependency pinning, environment configuration.
 2. **Phase 1**: Application-level `ResourceGuard`, `StorageManager`, `ModelManager`, `WorkerManager`, structured logging, and exceptions.
@@ -37,3 +37,4 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 6. **Phase 5 / 5.1**: Grounded RAG orchestration, offline `LocalExtractiveProvider`, opt-in `GeminiGenerationProvider`, `PrivacyGate`, persistent conversation/citation/run audit tables (`0005`/`0006`), strict first-item context budgets, pre-publish SQLite revalidation, SSE streaming, cancellation, and source-deletion citation redaction.
 7. **Phase 6 & 6.1**: Safe PNG/JPEG/WebP validation & EXIF-stripped derivatives, bounded local Tesseract OCR (`v5.4.0.20240606`, `PDF_POINTS`/`IMAGE_PIXELS` word boxes), CPU CLIP ViT-B/32 embeddings in `nexus_visual_v1` (512-d) with idle-heavy model switching (`max_active_models=1`), cross-modal visual & multimodal search, dual-opt-in visual privacy gate, live Gemini multimodal visual RAG (`[V#]`, `0007`), and Phase 6.1 pre-render DPI/RAM guards, `visual_asset_occurrences` provenance, derivative SHA-256 integrity checks, and bounded PyMuPDF vector diagram extraction (`0008`).
 8. **Phase 7 & 7.1**: Safe CSV/TSV/XLSX/PDF/DOCX table extraction & archive/XML security guards (`openpyxl`, `defusedxml`), leading-zero ID & `Decimal` fidelity, schema inference & profiling, MiniLM table search (`nexus_text_v1`), deterministic Pydantic `StructuredQueryPlan` analytics + `NumericalValidator`, local/opt-in external structured RAG (`[T#]`/`C#`), structured lifecycle reconciliation (`0009`), and Phase 7.1 end-to-end exact Decimal strings, schema-aware comparisons, non-finite/null semantics, batched streaming + deadlines + cancellation, reproducible SHA-256 `plan_hash`/`result_hash` lineage, and startup recovery (`0010`).
+9. **Phase 8**: Safe `.wav`/`.mp3`/`.flac`/`.m4a`/`.ogg` container/codec validation (`av==19.0.2`), bounded `30 s` / `2 s` mono `16 kHz` float32 window streaming & non-finite/silence preprocessing, local CPU `openai/whisper-tiny` (`169d4a4341b33bc18d8881c4b69c2e104e1cc0af`) transcription with `ModelManager` single-heavy-model slot eviction, `AudioAsset`/`AudioTranscript`/`AudioSegment` persistence (`0011`), timestamp-aware `AudioSearchService` (`nexus_text_v1`), strict audio-transcript consent gate (zero raw-audio egress), and `[A#]` timestamped audio RAG (local `audio_transcript_retrieval` & verified live Gemini `audio_transcript_grounded_llm`).

@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
 
 from backend.app.api.dependencies import (
+    get_audio_service,
     get_content_service,
     get_index_service,
     get_ingestion_service,
@@ -17,6 +18,11 @@ from backend.app.api.dependencies import (
     get_visual_service,
 )
 from backend.app.retrieval.table_search import TableSearchService
+from backend.app.schemas.audio import (
+    AudioAssetResponse,
+    AudioTranscribeRequest,
+    AudioTranscriptResponse,
+)
 from backend.app.schemas.chunk import ChunkResponse
 from backend.app.schemas.common import PaginatedResponse
 from backend.app.schemas.content import ContentUnitResponse
@@ -45,6 +51,7 @@ from backend.app.schemas.vision import (
     VisualAssetResponse,
     VisualIndexStatusResponse,
 )
+from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
 from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
@@ -408,3 +415,42 @@ def index_source_structured_tables(
     req = payload or StructuredIndexRequest()
     res = table_search_service.index_source_tables(str(source_id), force_reindex=req.force_reindex)
     return StructuredIndexResponse(**res)
+
+
+@router.post(
+    "/{source_id}/transcribe",
+    response_model=JobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def transcribe_audio_source(
+    source_id: UUID,
+    payload: AudioTranscribeRequest | None = None,
+    audio_service: AudioService = Depends(get_audio_service),
+) -> JobResponse:
+    req = payload or AudioTranscribeRequest()
+    job = audio_service.queue_transcription(
+        source_id=str(source_id),
+        language=req.language,
+        priority=req.priority,
+    )
+    return JobResponse.model_validate(job)
+
+
+@router.get("/{source_id}/audio", response_model=AudioAssetResponse)
+def get_source_audio_metadata(
+    source_id: UUID,
+    audio_service: AudioService = Depends(get_audio_service),
+) -> AudioAssetResponse:
+    return AudioAssetResponse(**audio_service.get_source_audio(str(source_id)))
+
+
+@router.get("/{source_id}/transcript", response_model=AudioTranscriptResponse)
+def get_source_audio_transcript(
+    source_id: UUID,
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    audio_service: AudioService = Depends(get_audio_service),
+) -> AudioTranscriptResponse:
+    return AudioTranscriptResponse(
+        **audio_service.get_source_transcript(str(source_id), offset=offset, limit=limit)
+    )

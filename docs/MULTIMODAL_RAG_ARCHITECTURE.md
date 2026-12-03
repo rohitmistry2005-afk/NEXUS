@@ -29,3 +29,4 @@ flowchart TD
 3. **Visual Citation Provenance & Deletion Safety**:
    - `Citation` records track `modality` (`"text"` | `"visual"`), nullable `visual_asset_id`, `extraction_method`, `coordinate_space`, and `model_revision`.
    - `GenerationManager._revalidate_published_evidences()` re-verifies active `VisualAsset` and `PUBLISHED` `VisualVectorReference` rows before publishing any response; source deletion immediately purges excerpts and transitions visual citations to `SOURCE_DELETED`.
+   - With Phase 8, NEXUS spans text (`[E#]`), visual (`[V#]`), structured tables (`[T#]`/`C#`), and timestamped audio transcripts (`[A#]`) under one unified `ContextBuilder`, `CitationManager`, `GroundingValidator`, and modality-scoped `PrivacyGate` architecture.

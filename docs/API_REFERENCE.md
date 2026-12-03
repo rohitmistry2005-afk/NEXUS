@@ -67,3 +67,10 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 - `GET /api/v1/analytics/runs/{run_id}` (`200`): Inspects a persisted `AnalyticalQueryRun` (plan, validation/execution status, rows, summary, `exact_metrics`, `diagnostics`, `plan_hash`, `result_hash`, `completeness_status`, `lineage`, `C#` cell references).
 - `POST /api/v1/search/tables` (`200`): Semantic table discovery over `nexus_text_v1` strictly scoped by `knowledge_base_id`.
 - `GET /api/v1/system/structured` (`200`): Reports structured intelligence readiness, configured limits, and table/row counts.
+- `POST /api/v1/sources/{source_id}/transcribe` (`202`): Enqueues explicit background `audio_transcription` job (`language`, `priority`) for verified audio sources.
+- `GET /api/v1/sources/{source_id}/audio` (`200`): Returns active `AudioAsset` container/codec/duration/status metadata for the source.
+- `GET /api/v1/sources/{source_id}/transcript` (`200`): Returns active `AudioTranscript` header and paginated timestamped `AudioSegment` list.
+- `GET /api/v1/audio/{audio_asset_id}/segments` (`200`): Lists paginated segments filtered optionally by `start_ms_gte` and `end_ms_lte`.
+- `GET /api/v1/audio/{audio_asset_id}/status` (`200`): Returns `AudioAsset` lifecycle state, chunk count, and vector index synchronization status.
+- `POST /api/v1/search/audio` (`200`): Runs MiniLM semantic search scoped to `record_type="audio_transcript"` with KB isolation, `language`, `audio_asset_id`, and millisecond timestamp filters.
+- `GET /api/v1/system/audio` (`200`): Reports PyAV availability, verified Whisper Tiny model status, audio safety limits, and SQLite asset/transcript/segment counts.

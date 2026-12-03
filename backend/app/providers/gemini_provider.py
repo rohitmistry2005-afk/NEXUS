@@ -177,6 +177,18 @@ class GeminiGenerationProvider(GenerationProvider):
                     + json.dumps(t_payload, ensure_ascii=False)
                 )
 
+        if request.audio_evidences and request.allow_external_audio_transcript:
+            parts.append(
+                "AUDIO TRANSCRIPT EXCERPTS (MODALITY=audio_transcript; CITE [A#] WITH EXACT "
+                "SERVER TIMESTAMPS; YOU HAVE NOT RECEIVED RAW AUDIO):"
+            )
+            for ae in request.audio_evidences:
+                lang_note = f", language={ae.language}" if ae.language else ""
+                parts.append(
+                    f"[{ae.evidence_id}] ({ae.source_filename}, {ae.display_range}"
+                    f"{lang_note})\n{ae.text}"
+                )
+
         if not (request.visual_evidences and request.allow_external_visual):
             parts.append(f"USER QUESTION:\n{request.question}")
             return "\n\n".join(parts)
@@ -317,6 +329,13 @@ class GeminiGenerationProvider(GenerationProvider):
                         resp.transmitted_categories.append("minimized_structured_analytics")
                         if not (request.visual_evidences and request.allow_external_visual):
                             resp.generation_mode = "structured_analysis"
+                    if request.audio_evidences and request.allow_external_audio_transcript:
+                        resp.transmitted_categories.append("minimized_audio_transcript_excerpts")
+                        if not (
+                            (request.visual_evidences and request.allow_external_visual)
+                            or (request.structured_evidences and request.allow_external_structured)
+                        ):
+                            resp.generation_mode = "audio_transcript_grounded_llm"
                     return resp
                 except InvalidProviderResponseError as parse_exc:
                     parse_exc.details.update(

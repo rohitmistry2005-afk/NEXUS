@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
     CitationValidationError,
     ContextBudgetExceededError,
+    ExternalAudioNotAuthorizedError,
     ExternalGenerationNotAuthorizedError,
     ExternalStructuredNotAuthorizedError,
     ExternalVisualNotAuthorizedError,
@@ -42,6 +44,7 @@ from backend.app.reasoning.grounding_validator import (
 )
 from backend.app.reasoning.prompt_manager import PromptManager
 from backend.app.reasoning.query_processor import QueryProcessor
+from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.services.search_service import SearchService
 from backend.app.structured.analytics_engine import AnalyticsEngine
 from backend.app.structured.numerical_validator import NumericalValidator
@@ -95,6 +98,52 @@ class RAGPipelineOutcome:
     structured_evidence_count: int = 0
     external_structured_payload_bytes: int = 0
     analytical_query_run_id: str | None = None
+    external_audio_transcript_authorized: bool = False
+    audio_evidence_count: int = 0
+    external_audio_payload_bytes: int = 0
+
+
+_MMSS_RE = re.compile(r"\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b")
+_FIRST_N_RE = re.compile(r"\bfirst\s+(\d+)\s+(minute|minutes|min|mins|second|seconds|sec|secs)\b")
+_BETWEEN_CLOCK_RE = re.compile(
+    r"\b(?:between|from)\s+((?:\d{1,2}:)?\d{1,2}:\d{2})\s+(?:and|to|-)\s+"
+    r"((?:\d{1,2}:)?\d{1,2}:\d{2})\b"
+)
+_AFTER_CLOCK_RE = re.compile(r"\bafter\s+((?:\d{1,2}:)?\d{1,2}:\d{2})\b")
+_BEFORE_CLOCK_RE = re.compile(r"\bbefore\s+((?:\d{1,2}:)?\d{1,2}:\d{2})\b")
+
+
+def _parse_clock_ms(token: str) -> int | None:
+    m = _MMSS_RE.fullmatch(token.strip())
+    if not m:
+        return None
+    hours = int(m.group(1) or 0)
+    mins = int(m.group(2))
+    secs = int(m.group(3))
+    return ((hours * 3600) + (mins * 60) + secs) * 1000
+
+
+def _extract_temporal_bounds(question: str) -> tuple[int | None, int | None]:
+    low = (question or "").lower()
+    m_between = _BETWEEN_CLOCK_RE.search(low)
+    if m_between:
+        s_ms = _parse_clock_ms(m_between.group(1))
+        e_ms = _parse_clock_ms(m_between.group(2))
+        if s_ms is not None and e_ms is not None and e_ms > s_ms:
+            return s_ms, e_ms
+    m_first = _FIRST_N_RE.search(low)
+    if m_first:
+        qty = max(1, int(m_first.group(1)))
+        unit = m_first.group(2)
+        mult = 60_000 if unit.startswith("min") else 1000
+        return 0, qty * mult
+    m_after = _AFTER_CLOCK_RE.search(low)
+    m_before = _BEFORE_CLOCK_RE.search(low)
+    s_ms = _parse_clock_ms(m_after.group(1)) if m_after else None
+    e_ms = _parse_clock_ms(m_before.group(1)) if m_before else None
+    if s_ms is not None and e_ms is not None and e_ms <= s_ms:
+        return None, None
+    return s_ms, e_ms
 
 
 def _check_cancelled(cancel_event: threading.Event | None, stage: str) -> None:
@@ -144,10 +193,19 @@ class RAGEngine:
         search_service: SearchService,
         text_encoder: TextEncoder,
         provider_registry: GenerationProviderRegistry,
+        audio_search_service: AudioSearchService | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
         self._search = search_service
+        self._audio_search = audio_search_service
+        if self._audio_search is None and hasattr(search_service, "_vector_store"):
+            self._audio_search = AudioSearchService(
+                settings=settings,
+                db=db,
+                text_encoder=text_encoder,
+                vector_store=search_service._vector_store,
+            )
         self._providers = provider_registry
         self._privacy = PrivacyGate(settings)
         self._query_proc = QueryProcessor(settings, text_encoder)
@@ -173,6 +231,8 @@ class RAGEngine:
         allow_external_visual_generation: bool = False,
         include_structured_evidence: bool = True,
         allow_external_structured_generation: bool = False,
+        include_audio_evidence: bool = True,
+        allow_external_audio_transcript_generation: bool = False,
         top_k: int | None = None,
         correlation_id: str | None = None,
         cancel_event: threading.Event | None = None,
@@ -218,6 +278,13 @@ class RAGEngine:
                 request_allows_external=allow_external_generation,
                 request_allows_external_structured=True,
                 structured_payload_bytes=0,
+            )
+        if allow_external_audio_transcript_generation:
+            self._privacy.evaluate_external_audio_transcript_request(
+                requested_provider=requested_provider,
+                request_allows_external=allow_external_generation,
+                request_allows_external_audio_transcript=True,
+                audio_payload_bytes=0,
             )
         initial_tx_status = (
             TransmissionStatus.AUTHORIZED_NOT_ATTEMPTED.value
@@ -286,11 +353,42 @@ class RAGEngine:
 
         _check_cancelled(cancel_event, "post_retrieval")
 
+        # Separate plain document text from audio transcript hits so audio consent is never bypassed
+        plain_text_results: list[dict[str, Any]] = []
+        for cand in search_res["results"]:
+            if cand.get("audio_asset_id") is None:
+                plain_text_results.append(cand)
+
+        audio_candidates: list[dict[str, Any]] = []
+        filtered_audio_count = 0
+        start_ms_gte, end_ms_lte = _extract_temporal_bounds(prepared.original_question)
+        if (
+            include_audio_evidence
+            and self._settings.audio_enabled
+            and self._audio_search is not None
+        ):
+            audio_res = self._audio_search.search(
+                query=prepared.retrieval_query,
+                top_k=self._settings.rag_max_audio_evidence,
+                knowledge_base_id=knowledge_base_id,
+                source_ids=source_ids,
+                start_ms_gte=start_ms_gte,
+                end_ms_lte=end_ms_lte,
+                min_score=self._settings.rag_min_evidence_score,
+                require_kb_scope=True,
+            )
+            audio_candidates = list(audio_res.get("results") or [])
+            filtered_audio_count = int(audio_res.get("filtered_stale_or_orphaned") or 0)
+            if (start_ms_gte is not None or end_ms_lte is not None) and not audio_candidates:
+                warnings.append(
+                    "No audio transcript segments matched the requested timestamp range."
+                )
+
         # 4. Select deduplicated compatible evidence & handle empty retrieval abstention
         if progress_cb:
             progress_cb("BUILDING_CONTEXT", {"request_id": request_id})
         sel = self._selector.select(
-            search_res["results"],
+            plain_text_results,
             max_chunks=top_k or self._settings.rag_default_evidence_chunks,
             question=prepared.retrieval_query,
             require_compatibility=True,
@@ -307,8 +405,17 @@ class RAGEngine:
                 question=prepared.original_question,
             )
 
-        if not sel.selected and not visual_candidates and not structured_candidates:
-            filtered_total = int(search_res["filtered_stale_or_orphaned"]) + filtered_visual_count
+        if (
+            not sel.selected
+            and not visual_candidates
+            and not structured_candidates
+            and not audio_candidates
+        ):
+            filtered_total = (
+                int(search_res["filtered_stale_or_orphaned"])
+                + filtered_visual_count
+                + filtered_audio_count
+            )
             abst = self._abstention.build_retrieval_abstention(
                 knowledge_base_id=knowledge_base_id,
                 filtered_stale_count=filtered_total,
@@ -345,12 +452,14 @@ class RAGEngine:
                 abstention_reason=abst.reason_code.value,
             )
 
-        # 5. Construct strict budgeted context (text + optional visual + structured)
+        # 5. Construct strict budgeted context (text + visual + structured + audio)
         has_visual = bool(visual_candidates)
         has_structured = bool(structured_candidates)
+        has_audio = bool(audio_candidates)
         system_instructions = self._prompts.get_system_instructions(
             include_visual=has_visual,
             include_structured=has_structured,
+            include_audio=has_audio,
         )
         built = self._context_builder.build(
             question=prepared.original_question,
@@ -359,6 +468,7 @@ class RAGEngine:
             system_instructions=system_instructions,
             selected_visual_candidates=visual_candidates,
             selected_structured_candidates=structured_candidates,
+            selected_audio_candidates=audio_candidates,
         )
         warnings.extend(built.warnings)
         _check_cancelled(cancel_event, "context_ready")
@@ -438,6 +548,38 @@ class RAGEngine:
                     "because allow_external_structured_generation=false."
                 )
 
+        # Enforce privacy boundary for outbound audio transcript excerpts (raw audio ALWAYS blocked)
+        send_audio_external = False
+        active_audio_evidences = list(built.audio_evidences)
+        if requested_provider != "local" and active_audio_evidences:
+            if allow_external_audio_transcript_generation:
+                send_audio_external = self._privacy.evaluate_external_audio_transcript_request(
+                    requested_provider=requested_provider,
+                    request_allows_external=allow_external_generation,
+                    request_allows_external_audio_transcript=True,
+                    audio_payload_bytes=built.audio_payload_bytes,
+                )
+            elif (
+                not built.evidences
+                and not (active_visual_evidences and send_visual_external)
+                and not (active_structured_evidences and send_structured_external)
+            ):
+                raise ExternalAudioNotAuthorizedError(
+                    "External audio transcript generation requires explicit opt-in "
+                    "(NEXUS_ALLOW_EXTERNAL_AUDIO_TRANSCRIPT_GENERATION=true and "
+                    "allow_external_audio_transcript_generation=true).",
+                    details={
+                        "provider": requested_provider,
+                        "audio_evidences": len(active_audio_evidences),
+                    },
+                )
+            else:
+                active_audio_evidences = []
+                warnings.append(
+                    "Audio transcript excerpts were excluded from external provider payload "
+                    "because allow_external_audio_transcript_generation=false."
+                )
+
         # 6. Execute generation via provider abstraction with truthful transmission audit
         provider = self._providers.get(requested_provider)
         gen_req = GenerationRequest(
@@ -462,6 +604,12 @@ class RAGEngine:
                 else []
             ),
             allow_external_structured=send_structured_external,
+            audio_evidences=(
+                active_audio_evidences
+                if (not provider.is_external or send_audio_external)
+                else []
+            ),
+            allow_external_audio_transcript=send_audio_external,
         )
 
         _check_cancelled(cancel_event, "pre_generation")
@@ -492,6 +640,7 @@ class RAGEngine:
             ExternalGenerationNotAuthorizedError,
             ExternalVisualNotAuthorizedError,
             ExternalStructuredNotAuthorizedError,
+            ExternalAudioNotAuthorizedError,
             ContextBudgetExceededError,
         ):
             raise
@@ -600,6 +749,11 @@ class RAGEngine:
         struct_tx_bytes = (
             built.structured_payload_bytes
             if (external_transmitted and send_structured_external)
+            else 0
+        )
+        audio_tx_bytes = (
+            built.audio_payload_bytes
+            if (external_transmitted and send_audio_external)
             else 0
         )
         numerical_invalid = False
@@ -753,6 +907,9 @@ class RAGEngine:
             structured_evidence_count=len(built.structured_evidences),
             external_structured_payload_bytes=struct_tx_bytes,
             analytical_query_run_id=primary_query_run_id,
+            external_audio_transcript_authorized=send_audio_external,
+            audio_evidence_count=len(built.audio_evidences),
+            external_audio_payload_bytes=audio_tx_bytes,
         )
 
     def _validate_or_repair(

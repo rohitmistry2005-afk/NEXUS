@@ -37,8 +37,10 @@ from backend.app.jobs.recovery import recover_interrupted_jobs
 from backend.app.ml.model_registry import register_default_models
 from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.registry import GenerationProviderRegistry
+from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.table_search import TableSearchService
 from backend.app.schemas.common import ErrorResponse
+from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
 from backend.app.services.generation_manager import GenerationManager
@@ -87,6 +89,8 @@ class AppContainer:
     visual_service: VisualService
     structured_service: StructuredService
     table_search_service: TableSearchService
+    audio_service: AudioService
+    audio_search_service: AudioSearchService
     provider_registry: GenerationProviderRegistry
     conversation_service: ConversationService
     generation_manager: GenerationManager
@@ -115,6 +119,7 @@ def build_container(
         text_encoder=text_encoder,
         clip_encoder=clip_encoder,
         vector_store=vector_store,
+        model_manager=model_manager,
     )
     job_dispatcher = JobDispatcher(
         queue=job_queue,
@@ -175,6 +180,19 @@ def build_container(
         text_encoder=text_encoder,
         vector_store=vector_store,
     )
+    audio_service = AudioService(
+        settings=settings,
+        db=db,
+        queue=job_queue,
+        dispatcher=job_dispatcher,
+        resource_guard=resource_guard,
+    )
+    audio_search_service = AudioSearchService(
+        settings=settings,
+        db=db,
+        text_encoder=text_encoder,
+        vector_store=vector_store,
+    )
     job_service = JobService(
         db=db,
         queue=job_queue,
@@ -200,6 +218,7 @@ def build_container(
         search_service=search_service,
         text_encoder=text_encoder,
         provider_registry=provider_registry,
+        audio_search_service=audio_search_service,
     )
     return AppContainer(
         settings=settings,
@@ -227,6 +246,8 @@ def build_container(
         visual_service=visual_service,
         structured_service=structured_service,
         table_search_service=table_search_service,
+        audio_service=audio_service,
+        audio_search_service=audio_search_service,
         provider_registry=provider_registry,
         conversation_service=conversation_service,
         generation_manager=generation_manager,

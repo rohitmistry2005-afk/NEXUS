@@ -64,3 +64,10 @@ def get_structured_diagnostics(
     system_service: SystemService = Depends(get_system_service),
 ) -> dict[str, object]:
     return system_service.get_structured_diagnostics()
+
+
+@router.get("/audio")
+def get_audio_diagnostics(
+    system_service: SystemService = Depends(get_system_service),
+) -> dict[str, object]:
+    return system_service.get_audio_diagnostics()

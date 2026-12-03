@@ -149,6 +149,46 @@ class TokenAwareChunker:
                 if ocr_unit.bounding_box is not None:
                     chunk_meta["bounding_box"] = list(ocr_unit.bounding_box)
 
+            audio_units = [
+                s.unit for s in segs if s.unit.metadata.get("audio_asset_id") is not None
+            ]
+            if audio_units:
+                first_au = audio_units[0]
+                chunk_meta["modality"] = "audio_transcript"
+                chunk_meta["audio_asset_id"] = first_au.metadata.get("audio_asset_id")
+                chunk_meta["audio_transcript_id"] = first_au.metadata.get("audio_transcript_id")
+                starts = [
+                    int(u.metadata["audio_start_ms"])
+                    for u in audio_units
+                    if u.metadata.get("audio_start_ms") is not None
+                ]
+                ends = [
+                    int(u.metadata["audio_end_ms"])
+                    for u in audio_units
+                    if u.metadata.get("audio_end_ms") is not None
+                ]
+                if starts:
+                    chunk_meta["audio_start_ms"] = min(starts)
+                if ends:
+                    chunk_meta["audio_end_ms"] = max(ends)
+                chunk_meta["audio_segment_ids"] = list(
+                    dict.fromkeys(
+                        str(u.metadata["audio_segment_id"])
+                        for u in audio_units
+                        if u.metadata.get("audio_segment_id") is not None
+                    )
+                )
+                chunk_meta["segment_indices"] = list(
+                    dict.fromkeys(
+                        int(u.metadata["segment_index"])
+                        for u in audio_units
+                        if u.metadata.get("segment_index") is not None
+                    )
+                )
+                for key in ("language", "model_id", "model_revision", "timing_provenance"):
+                    if first_au.metadata.get(key) is not None:
+                        chunk_meta[key] = first_au.metadata[key]
+
             chunks.append(
                 ChunkRecord(
                     sequence_index=len(chunks),

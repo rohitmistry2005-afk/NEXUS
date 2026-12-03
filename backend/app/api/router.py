@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from backend.app.api.v1 import (
+    audio,
     chat,
     chunks,
     citations,
@@ -39,3 +40,4 @@ api_v1_router.include_router(generation.router)
 api_v1_router.include_router(visual_assets.router)
 api_v1_router.include_router(tables.router)
 api_v1_router.include_router(tables.analytics_router)
+api_v1_router.include_router(audio.router)

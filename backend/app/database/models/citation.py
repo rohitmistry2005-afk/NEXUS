@@ -80,6 +80,20 @@ class Citation(Base):
         nullable=True,
     )
     cell_references_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    audio_asset_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("audio_assets.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    audio_transcript_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("audio_transcripts.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    audio_start_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    audio_end_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    audio_segment_ids_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     extraction_method: Mapped[str | None] = mapped_column(String(64), nullable=True)
     coordinate_space: Mapped[str | None] = mapped_column(String(32), nullable=True)
     model_revision: Mapped[str | None] = mapped_column(String(128), nullable=True)

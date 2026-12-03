@@ -68,6 +68,7 @@ class LocalExtractiveProvider(GenerationProvider):
             not request.evidences
             and not request.visual_evidences
             and not request.structured_evidences
+            and not request.audio_evidences
         ):
             payload = StructuredGenerationPayload(
                 answer=(
@@ -181,6 +182,20 @@ class LocalExtractiveProvider(GenerationProvider):
             lines.append(f"[{te.evidence_id}] ({t_loc}) {comp_desc}")
             claims.append(StructuredClaim(text=comp_desc[:1500], evidence_ids=[te.evidence_id]))
 
+        has_audio = False
+        for ae in request.audio_evidences[:4]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Local extractive generation was cancelled.")
+            a_excerpt = self._select_best_excerpt(ae.text, q_terms) or ae.text[:500]
+            if not a_excerpt:
+                continue
+            has_audio = True
+            a_loc = f"{ae.source_filename}, {ae.display_range}"
+            if ae.language:
+                a_loc += f", lang={ae.language}"
+            lines.append(f"[{ae.evidence_id}] ({a_loc}) {a_excerpt}")
+            claims.append(StructuredClaim(text=a_excerpt[:1500], evidence_ids=[ae.evidence_id]))
+
         if not claims:
             payload = StructuredGenerationPayload(
                 answer=(
@@ -204,7 +219,11 @@ class LocalExtractiveProvider(GenerationProvider):
         gen_mode = (
             "structured_analysis"
             if has_structured
-            else ("visual_retrieval" if has_visual else "extractive")
+            else (
+                "visual_retrieval"
+                if has_visual
+                else ("audio_transcript_retrieval" if has_audio else "extractive")
+            )
         )
         limitations = [
             "Generated using local deterministic fallback without external LLM synthesis."
@@ -217,6 +236,10 @@ class LocalExtractiveProvider(GenerationProvider):
             limitations.append(
                 "Local mode returns CLIP-retrieved visual matches and OCR text without "
                 "deep local VLM visual reasoning."
+            )
+        if has_audio:
+            limitations.append(
+                "Audio claims are grounded strictly to Whisper transcript segments and timestamps."
             )
 
         answer = "\n\n".join(lines)

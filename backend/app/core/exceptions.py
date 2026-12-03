@@ -368,3 +368,28 @@ class AnalyticalQueryTimeoutError(NexusError):
 class AnalyticalQueryCancelledError(NexusError):
     error_code = "ANALYTICAL_QUERY_CANCELLED"
     http_status = 409
+
+
+class AudioModelUnavailableError(NexusError):
+    error_code = "AUDIO_MODEL_UNAVAILABLE"
+    http_status = 503
+
+
+class AudioValidationError(NexusError):
+    error_code = "AUDIO_VALIDATION_ERROR"
+    http_status = 400
+
+
+class AudioDecodingError(NexusError):
+    error_code = "AUDIO_DECODING_ERROR"
+    http_status = 422
+
+
+class AudioAssetNotFoundError(NexusError):
+    error_code = "AUDIO_ASSET_NOT_FOUND"
+    http_status = 404
+
+
+class ExternalAudioNotAuthorizedError(NexusError):
+    error_code = "EXTERNAL_AUDIO_NOT_AUTHORIZED"
+    http_status = 403

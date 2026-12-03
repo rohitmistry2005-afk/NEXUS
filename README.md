@@ -15,8 +15,12 @@ NEXUS is a local-first, resource-aware AI/ML knowledge intelligence engine built
 - **Phase 5**: Core RAG & Generation Engine (Complete — Offline Extractive RAG & Live Gemini `gemini-3.5-flash-lite` Verified)
 - **Phase 5.1**: RAG Reliability & Privacy Hardening (Complete)
 - **Phase 6**: OCR & Visual Intelligence Engine (Complete — Tesseract OCR `v5.4.0.20240606`, CLIP ViT-B/32 `nexus_visual_v1`, Cross-Modal Search & Multimodal RAG)
+- **Phase 6.1**: Visual Reliability & Lifecycle Hardening (Complete)
+- **Phase 7**: Structured Data & Table Intelligence Engine (Complete — CSV/TSV/XLSX/PDF/DOCX Tables, Exact Decimal/ID Analytics & `[T#]` RAG)
+- **Phase 7.1**: Structured Intelligence Reliability Hardening (Complete)
+- **Phase 8**: Audio Intelligence Engine (Complete — PyAV `av==19.0.2`, Local CPU `openai/whisper-tiny`, Timestamped Audio Search & `[A#]` RAG)
 
-Phases 7+ (structured tables, audio/Whisper, video, hybrid BM25 + RRF reranking, knowledge graphs, and frontend) remain deferred and are not installed.
+Phases 9+ (video, hybrid BM25 + RRF reranking, knowledge graphs, and frontend) remain deferred and are not installed.
 
 ## Key Technical Specifications
 
@@ -28,8 +32,10 @@ Phases 7+ (structured tables, audio/Whisper, video, hybrid BM25 + RRF reranking,
 | Token-aware chunking | 200 tokens target / 30 overlap | `all-MiniLM-L6-v2` `tokenizer.json` |
 | Text Vector Store | 384-d Cosine, L2 norm, `nexus_text_v1` (<= 25k policy cap) | CPU `all-MiniLM-L6-v2` + local Qdrant |
 | Visual Vector Store | 512-d Cosine, L2 norm, `nexus_visual_v1` (<= 10k policy cap) | CPU `openai/clip-vit-base-patch32` + local Qdrant |
+| Structured Tables & Analytics | CSV/TSV/XLSX/PDF/DOCX tables, exact `Decimal`, SHA-256 lineage | `openpyxl==3.1.5`, `defusedxml==0.7.1`, `AnalyticsEngine` |
+| Audio & Speech Recognition | `.wav`/`.mp3`/`.flac`/`.m4a`/`.ogg` (<= 50 MB / 30 min), `30 s` / `2 s` windows | `av==19.0.2` (PyAV) + CPU `openai/whisper-tiny` |
 | Retrieval Hardening (Phase 4.1) | No silent truncation, `require_kb_scope=True`, offset scan, warmup | `ResultHydrator` + `ResourceGuard` |
-| Generation & Privacy (Phase 5–6) | Local extractive/`visual_retrieval` default; opt-in Gemini (`allow_external_visual_generation=false`) | `LocalExtractiveProvider` / `google-genai` |
+| Generation & Privacy (Phase 5–8) | Local extractive/`visual_retrieval`/`structured_analysis`/`audio_transcript_retrieval`; opt-in Gemini | `LocalExtractiveProvider` / `google-genai` |
 | Budget Allocation | Current approved budget `3.0 GB` (project max `10.0 GB`) | `ResourceGuard` + `StorageManager` |
 
 ## Environment Setup & Dependency Installation (Windows PowerShell)
@@ -39,23 +45,25 @@ Phases 7+ (structured tables, audio/Whisper, video, hybrid BM25 + RRF reranking,
 .\.venv\Scripts\Activate.ps1
 
 # Install locked dependencies (no cache, CPU-only PyTorch)
-.\.venv\Scripts\python.exe -m pip install --no-cache-dir -c requirements/constraints.txt -r requirements/dev.txt -r requirements/document.txt -r requirements/embedding.txt -r requirements/generation.txt -r requirements/vision.txt
+.\.venv\Scripts\python.exe -m pip install --no-cache-dir -c requirements/constraints.txt -r requirements/dev.txt -r requirements/document.txt -r requirements/embedding.txt -r requirements/generation.txt -r requirements/vision.txt -r requirements/structured.txt -r requirements/audio.txt
 
 # Verify dependency consistency
 .\.venv\Scripts\python.exe -m pip check
 
-# Download & SHA-256 verify pinned MiniLM & CLIP artifacts explicitly
+# Download & SHA-256 verify pinned MiniLM, CLIP, & Whisper Tiny artifacts explicitly
 .\.venv\Scripts\python.exe scripts/download_embedding_model.py
 .\.venv\Scripts\python.exe scripts/verify_embedding_model.py
 .\.venv\Scripts\python.exe scripts/download_visual_model.py
 .\.venv\Scripts\python.exe scripts/verify_visual_model.py
+.\.venv\Scripts\python.exe scripts/download_audio_model.py
+.\.venv\Scripts\python.exe scripts/verify_audio_model.py
 .\.venv\Scripts\python.exe scripts/verify_tesseract.py
 ```
 
 ## Database Migrations & Startup
 
 ```powershell
-# Apply Alembic migrations (through 0007_visual_intelligence_schema)
+# Apply Alembic migrations (through 0011_audio_intelligence_schema)
 .\.venv\Scripts\python.exe -m alembic upgrade head
 
 # Start localhost-only backend
@@ -83,20 +91,29 @@ Swagger / OpenAPI documentation: `http://127.0.0.1:8000/docs`.
 .\.venv\Scripts\python.exe scripts/verify_ocr.py
 .\.venv\Scripts\python.exe scripts/verify_visual_search.py
 .\.venv\Scripts\python.exe scripts/verify_multimodal_rag.py
+.\.venv\Scripts\python.exe scripts/verify_audio_decoder.py
+.\.venv\Scripts\python.exe scripts/verify_transcription.py
+.\.venv\Scripts\python.exe scripts/verify_audio_search.py
+.\.venv\Scripts\python.exe scripts/verify_audio_rag.py
 .\.venv\Scripts\python.exe scripts/evaluate_rag.py
 .\.venv\Scripts\python.exe scripts/evaluate_ocr.py
 .\.venv\Scripts\python.exe scripts/evaluate_visual_retrieval.py
+.\.venv\Scripts\python.exe scripts/evaluate_numerical_reasoning.py
+.\.venv\Scripts\python.exe scripts/evaluate_transcription.py
+.\.venv\Scripts\python.exe scripts/evaluate_audio_retrieval.py
 .\.venv\Scripts\python.exe scripts/benchmark_rag.py
 .\.venv\Scripts\python.exe scripts/benchmark_vision.py
+.\.venv\Scripts\python.exe scripts/benchmark_structured.py
+.\.venv\Scripts\python.exe scripts/benchmark_audio.py
 .\.venv\Scripts\python.exe scripts/check_environment.py
 ```
 
 ## Documentation Index
 
-- [Architecture](docs/ARCHITECTURE.md) | [RAG Architecture](docs/RAG_ARCHITECTURE.md) | [OCR Architecture](docs/OCR_ARCHITECTURE.md) | [Visual Retrieval](docs/VISUAL_RETRIEVAL_ARCHITECTURE.md) | [Multimodal RAG](docs/MULTIMODAL_RAG_ARCHITECTURE.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
-- [API Reference](docs/API_REFERENCE.md) | [Provider Policy](docs/GENERATION_PROVIDER_POLICY.md) | [Privacy Policy](docs/PRIVACY_POLICY.md)
+- [Architecture](docs/ARCHITECTURE.md) | [RAG Architecture](docs/RAG_ARCHITECTURE.md) | [OCR Architecture](docs/OCR_ARCHITECTURE.md) | [Visual Retrieval](docs/VISUAL_RETRIEVAL_ARCHITECTURE.md) | [Structured Data](docs/STRUCTURED_DATA_ARCHITECTURE.md) | [Audio Processing](docs/AUDIO_PROCESSING_ARCHITECTURE.md) | [Audio Retrieval](docs/AUDIO_RETRIEVAL_ARCHITECTURE.md) | [Audio RAG](docs/AUDIO_RAG_ARCHITECTURE.md) | [Multimodal RAG](docs/MULTIMODAL_RAG_ARCHITECTURE.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
+- [API Reference](docs/API_REFERENCE.md) | [Provider Policy](docs/GENERATION_PROVIDER_POLICY.md) | [Privacy Policy](docs/PRIVACY_POLICY.md) | [Audio Privacy Policy](docs/AUDIO_PRIVACY_POLICY.md) | [Speech Recognition Policy](docs/SPEECH_RECOGNITION_POLICY.md) | [Numerical Reasoning Policy](docs/NUMERICAL_REASONING_POLICY.md)
 - [Model Registry](docs/MODEL_REGISTRY.md) | [Vector Index Policy](docs/VECTOR_INDEX_POLICY.md) | [Resource Policy](docs/RESOURCE_POLICY.md) | [Roadmap](docs/ROADMAP.md) | [Implementation Report](docs/IMPLEMENTATION_REPORT.md)
-- Phase Reports: [4.1 Hardening](docs/PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md) | [5 RAG Report](docs/PHASE_5_RAG_REPORT.md) | [5.1 Hardening](docs/PHASE_5_1_RAG_HARDENING_REPORT.md) | [6 Visual Intelligence](docs/PHASE_6_VISUAL_INTELLIGENCE_REPORT.md)
+- Phase Reports: [4.1 Hardening](docs/PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md) | [5 RAG Report](docs/PHASE_5_RAG_REPORT.md) | [5.1 Hardening](docs/PHASE_5_1_RAG_HARDENING_REPORT.md) | [6 Visual Intelligence](docs/PHASE_6_VISUAL_INTELLIGENCE_REPORT.md) | [6.1 Visual Hardening](docs/PHASE_6_1_VISUAL_HARDENING_REPORT.md) | [7 Structured](docs/PHASE_7_STRUCTURED_INTELLIGENCE_REPORT.md) | [7.1 Hardening](docs/PHASE_7_1_STRUCTURED_HARDENING_REPORT.md) | [8 Audio Intelligence](docs/PHASE_8_AUDIO_INTELLIGENCE_REPORT.md)
 
 ## Known Limitations
 

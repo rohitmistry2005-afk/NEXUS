@@ -68,7 +68,7 @@ class GroundingValidator:
                     seen_valid.add(eid)
                     valid_ids.append(eid)
 
-        for match in re.finditer(r"\[([EV]\d+)\]", payload.answer):
+        for match in re.finditer(r"\[([EVTA]\d+)\]", payload.answer):
             eid = match.group(1).upper()
             ev = evidence_map.get(eid)
             if ev is None or str(ev["knowledge_base_id"]) != str(knowledge_base_id):

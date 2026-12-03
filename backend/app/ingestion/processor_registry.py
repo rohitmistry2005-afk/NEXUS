@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.app.core.exceptions import UnsupportedDocumentTypeError
+from backend.app.ingestion.processors.audio_processor import AudioDocumentProcessor
 from backend.app.ingestion.processors.base import BaseDocumentProcessor
 from backend.app.ingestion.processors.docx_processor import DocxDocumentProcessor
 from backend.app.ingestion.processors.image_processor import ImageDocumentProcessor
@@ -58,4 +59,5 @@ def create_default_processor_registry() -> ProcessorRegistry:
     registry.register(csv_proc)
     registry._by_type["tsv"] = csv_proc
     registry.register(XlsxDocumentProcessor())
+    registry.register(AudioDocumentProcessor())
     return registry

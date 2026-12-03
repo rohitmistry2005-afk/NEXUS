@@ -11,6 +11,8 @@ from typing import Any
 
 import pymupdf
 
+from backend.app.audio.audio_asset_manager import AudioAssetManager
+from backend.app.audio.contracts import SUPPORTED_AUDIO_EXTENSIONS
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
     DocumentProcessingError,
@@ -19,6 +21,7 @@ from backend.app.core.exceptions import (
     SourceIntegrityError,
     ValidationError,
 )
+from backend.app.core.model_manager import ModelManager
 from backend.app.core.resource_guard import ResourceGuard
 from backend.app.core.storage_manager import StorageManager
 from backend.app.core.worker_manager import WorkerExecutionContext, WorkerManager
@@ -148,6 +151,7 @@ class DocumentIngestionJobHandler:
         chunk_repo: ChunkRepository | None = None,
         lifecycle_service: LifecycleService | None = None,
         vector_store: QdrantLocalVectorStore | None = None,
+        model_manager: ModelManager | None = None,
     ) -> None:
         self._db = db
         self._settings = settings
@@ -160,6 +164,7 @@ class DocumentIngestionJobHandler:
         self._citation_repo = CitationRepository()
         self._lifecycle = lifecycle_service or LifecycleService()
         self._vector_store = vector_store
+        self._model_manager = model_manager
         self._vec_repo = VectorReferenceRepository()
         self._state_repo = SourceIndexStateRepository()
         self._visual_repo = VisualAssetRepository()
@@ -305,6 +310,11 @@ class DocumentIngestionJobHandler:
                                 self._settings.structured_max_total_rows_per_source
                             ),
                             "structured_max_cell_chars": (self._settings.structured_max_cell_chars),
+                            "audio_enabled": self._settings.audio_enabled,
+                            "max_audio_upload_mb": self._settings.max_audio_upload_mb,
+                            "max_audio_duration_seconds": self._settings.max_audio_duration_seconds,
+                            "max_audio_channels": self._settings.max_audio_channels,
+                            "max_audio_sample_rate": self._settings.max_audio_sample_rate,
                         },
                     },
                     timeout_seconds=self.timeout_seconds(self._settings),
@@ -378,6 +388,75 @@ class DocumentIngestionJobHandler:
                     extraction=extraction,
                 )
 
+            # Stage 2.7: Whisper audio transcription when uploading audio (Phase 8)
+            prepared_audio: tuple[Any, Any] | None = None
+            if (
+                file_ext.lower() in SUPPORTED_AUDIO_EXTENSIONS
+                and self._settings.audio_enabled
+                and self._model_manager is not None
+            ):
+                audio_mgr = AudioAssetManager(self._settings)
+                cancel_ev = getattr(ctx.cancellation_token, "_event", None)
+                requested_lang = payload.get("language")
+                audio_meta, tr_out = audio_mgr.run_whisper_transcription(
+                    file_path=file_path,
+                    original_filename=source_filename,
+                    model_manager=self._model_manager,
+                    requested_language=requested_lang,
+                    cancel_event=cancel_ev,
+                )
+                prepared_audio = (audio_meta, tr_out)
+                extraction.warnings.extend(tr_out.warnings)
+                if tr_out.processing_completeness == "PARTIAL":
+                    extraction.extraction_completeness = "PARTIAL"
+                # Populate units so Stage 3 chunks retain exact segment timestamps
+                tr_id = str(
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"nexus:audio_tr:{source_id}:gen:{target_generation}",
+                    )
+                )
+                asset_id = str(
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"nexus:audio_asset:{source_id}:gen:{target_generation}",
+                    )
+                )
+                for seg in tr_out.segments:
+                    seg_id = str(
+                        uuid.uuid5(
+                            uuid.NAMESPACE_URL,
+                            f"nexus:audio_seg:{tr_id}:{seg.segment_index}",
+                        )
+                    )
+                    extraction.units.append(
+                        ExtractedContentUnit(
+                            unit_type="audio_segment",
+                            sequence_index=seg.segment_index,
+                            raw_text=seg.original_text,
+                            normalized_text=seg.normalized_text,
+                            page_number=None,
+                            paragraph_index=seg.segment_index,
+                            metadata={
+                                "modality": "audio_transcript",
+                                "audio_asset_id": asset_id,
+                                "audio_transcript_id": tr_id,
+                                "audio_segment_id": seg_id,
+                                "audio_start_ms": seg.start_ms,
+                                "audio_end_ms": seg.end_ms,
+                                "segment_index": seg.segment_index,
+                                "language": seg.language,
+                                "model_id": tr_out.model_id,
+                                "model_revision": tr_out.model_revision,
+                                "timing_provenance": seg.timing_metadata.get(
+                                    "timing_provenance", "whisper_segment_timestamps"
+                                ),
+                            },
+                            extraction_status="COMPLETE",
+                            processor_version="whisper-tiny-1.0",
+                        )
+                    )
+
             # Incremental storage reservation expansion based on actual extracted bytes
             actual_extracted_bytes = sum(
                 len(u.raw_text.encode("utf-8")) + len(u.normalized_text.encode("utf-8"))
@@ -424,6 +503,9 @@ class DocumentIngestionJobHandler:
                     line_end=u.line_end,
                     heading_path_json=u.heading_path,
                     bounding_box_json=u.bounding_box,
+                    audio_segment_id=u.metadata.get("audio_segment_id"),
+                    audio_start_ms=u.metadata.get("audio_start_ms"),
+                    audio_end_ms=u.metadata.get("audio_end_ms"),
                     metadata_json=u.metadata,
                     extraction_status=u.extraction_status,
                     processor_version=u.processor_version,
@@ -515,6 +597,19 @@ class DocumentIngestionJobHandler:
                     bundles=structured_bundles,
                 )
 
+                if prepared_audio is not None:
+                    a_meta, a_tr_out = prepared_audio
+                    AudioAssetManager(self._settings).persist_audio_transcription(
+                        session,
+                        knowledge_base_id=kb_id,
+                        source_id=source_id,
+                        content_generation=target_generation,
+                        original_storage_reference=source_rel_path_for_asset,
+                        original_file_hash=actual_hash,
+                        metadata=a_meta,
+                        transcription=a_tr_out,
+                    )
+
                 seq_to_unit_id = self._content_repo.replace_for_source(
                     session, source_id=source_id, units=unit_models
                 )
@@ -592,6 +687,10 @@ class DocumentIngestionJobHandler:
                         normalized_end_offset=cr.normalized_end_offset,
                         content_hash=cr.content_hash,
                         page_number=cr.page_number,
+                        audio_asset_id=cr.metadata.get("audio_asset_id"),
+                        audio_transcript_id=cr.metadata.get("audio_transcript_id"),
+                        audio_start_ms=cr.metadata.get("audio_start_ms"),
+                        audio_end_ms=cr.metadata.get("audio_end_ms"),
                         heading_path_json=cr.heading_path,
                         metadata_json=cr.metadata,
                     )

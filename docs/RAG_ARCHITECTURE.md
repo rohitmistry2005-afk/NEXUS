@@ -46,3 +46,4 @@ flowchart TD
 
 - **Structural vs Semantic Grounding**: `GroundingValidator` verifies citation identifier validity, KB scope, claim presence, and exact quoted substrings (`PARTIALLY_SUPPORTED` warnings), but offline mode does not perform NLI semantic entailment verification over paraphrased LLM claims.
 - **Phase 6 Multimodal Extensions**: See [MULTIMODAL_RAG_ARCHITECTURE.md](MULTIMODAL_RAG_ARCHITECTURE.md) for separate MiniLM (`[E#]`) & CLIP (`[V#]`) retrieval, dual-key visual privacy gating (`NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION`), local `visual_retrieval` mode, and pre-publish `VisualAsset` revalidation.
+- **Phase 8 Audio RAG Extensions**: See [AUDIO_RAG_ARCHITECTURE.md](AUDIO_RAG_ARCHITECTURE.md) for temporal query windowing, `[A#]` timestamped transcript citations (`coordinate_space="AUDIO_MS"`), audio consent enforcement over `nexus_text_v1`, and pre-publish `AudioAsset`/`AudioTranscript` revalidation.

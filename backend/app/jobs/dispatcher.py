@@ -15,6 +15,7 @@ from backend.app.core.exceptions import (
     ValidationError,
 )
 from backend.app.core.logging import get_logger
+from backend.app.core.model_manager import ModelManager
 from backend.app.core.resource_guard import ResourceGuard
 from backend.app.core.storage_manager import StorageManager
 from backend.app.core.worker_manager import (
@@ -25,6 +26,7 @@ from backend.app.core.worker_manager import (
 )
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.session import DatabaseManager
+from backend.app.jobs.handlers.audio_transcription import AudioTranscriptionJobHandler
 from backend.app.jobs.handlers.diagnostic import DiagnosticJobHandler
 from backend.app.jobs.handlers.document_ingestion import DocumentIngestionJobHandler
 from backend.app.jobs.handlers.document_ocr import DocumentOcrJobHandler
@@ -92,6 +94,7 @@ def create_default_registry(
     text_encoder: TextEncoder | None = None,
     clip_encoder: ClipEncoder | None = None,
     vector_store: QdrantLocalVectorStore | None = None,
+    model_manager: ModelManager | None = None,
 ) -> JobHandlerRegistry:
     registry = JobHandlerRegistry()
     registry.register(DiagnosticJobHandler())
@@ -102,6 +105,7 @@ def create_default_registry(
                 settings=settings,
                 worker_manager=worker_manager,
                 vector_store=vector_store,
+                model_manager=model_manager,
             )
         )
         registry.register(
@@ -111,6 +115,14 @@ def create_default_registry(
                 vector_store=vector_store,
             )
         )
+        if model_manager is not None:
+            registry.register(
+                AudioTranscriptionJobHandler(
+                    db=db,
+                    settings=settings,
+                    model_manager=model_manager,
+                )
+            )
         if text_encoder is not None and vector_store is not None:
             registry.register(
                 TextEmbeddingJobHandler(

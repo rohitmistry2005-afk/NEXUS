@@ -7,8 +7,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 
-from backend.app.api.dependencies import get_search_service, get_table_search_service
+from backend.app.api.dependencies import (
+    get_audio_search_service,
+    get_search_service,
+    get_table_search_service,
+)
+from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.table_search import TableSearchService
+from backend.app.schemas.audio import AudioSearchRequest, AudioSearchResponse
 from backend.app.schemas.structured import TableSearchRequest, TableSearchResponse
 from backend.app.schemas.vector import SemanticSearchRequest, SemanticSearchResponse
 from backend.app.schemas.vision import (
@@ -111,3 +117,23 @@ def search_structured_tables(
         require_kb_scope=payload.require_kb_scope,
     )
     return TableSearchResponse(**res)
+
+
+@router.post("/audio", response_model=AudioSearchResponse)
+def search_audio_transcripts(
+    payload: AudioSearchRequest,
+    audio_search_service: AudioSearchService = Depends(get_audio_search_service),
+) -> AudioSearchResponse:
+    res = audio_search_service.search(
+        query=payload.query,
+        top_k=payload.top_k,
+        knowledge_base_id=str(payload.knowledge_base_id) if payload.knowledge_base_id else None,
+        source_ids=[str(sid) for sid in payload.source_ids] if payload.source_ids else None,
+        audio_asset_id=str(payload.audio_asset_id) if payload.audio_asset_id else None,
+        language=payload.language,
+        start_ms_gte=payload.start_ms_gte,
+        end_ms_lte=payload.end_ms_lte,
+        min_score=payload.min_score,
+        require_kb_scope=payload.require_kb_scope,
+    )
+    return AudioSearchResponse(**res)

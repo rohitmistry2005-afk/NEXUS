@@ -7,14 +7,17 @@ from typing import Any
 
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
+    AudioModelUnavailableError,
     EmbeddingModelUnavailableError,
     VisualModelUnavailableError,
 )
 from backend.app.core.logging import get_logger
 from backend.app.core.model_manager import ModelManager, ModelSpec
 from backend.app.ml.model_download import (
+    get_audio_model_dir,
     get_embedding_model_dir,
     get_visual_model_dir,
+    verify_local_audio_model,
     verify_local_embedding_model,
     verify_local_visual_model,
 )
@@ -219,9 +222,113 @@ def build_clip_model_spec(settings: Settings) -> ModelSpec:
     )
 
 
+def build_whisper_model_spec(settings: Settings) -> ModelSpec:
+    """Create the ModelSpec for openai/whisper-tiny (CPU, local-only safetensors)."""
+    model_dir = get_audio_model_dir(settings)
+
+    def _check_audio_availability(_spec: ModelSpec) -> tuple[bool, str]:
+        result = verify_local_audio_model(settings)
+        return result.verified, result.status
+
+    def _load_whisper(_spec: ModelSpec) -> Any:
+        settings.configure_process_ml_caches()
+        verification = verify_local_audio_model(settings)
+        if not verification.verified:
+            raise AudioModelUnavailableError(
+                f"Audio model '{settings.whisper_model_name}' is not installed or verified: "
+                f"{verification.reason}",
+                details={"status": verification.status, "model_dir": str(verification.model_dir)},
+            )
+
+        import torch
+        from transformers import WhisperForConditionalGeneration, WhisperProcessor
+
+        torch.set_num_threads(settings.audio_torch_num_threads)
+        processor = WhisperProcessor.from_pretrained(
+            str(model_dir),
+            local_files_only=True,
+            trust_remote_code=False,
+        )
+        model = WhisperForConditionalGeneration.from_pretrained(
+            str(model_dir),
+            local_files_only=True,
+            use_safetensors=True,
+            trust_remote_code=False,
+        )
+        model.to("cpu")
+        model.eval()
+        return {
+            "processor": processor,
+            "model": model,
+            "model_dir": str(model_dir),
+            "weights_sha256": verification.model_weights_sha256,
+            "tokenizer_sha256": verification.tokenizer_sha256,
+            "expected_sample_rate": settings.audio_target_sample_rate,
+            "device": "cpu",
+            "revision": settings.whisper_model_revision,
+        }
+
+    def _unload_whisper(instance: Any) -> None:
+        if isinstance(instance, dict):
+            instance.clear()
+        gc.collect()
+
+    def _warmup_whisper(instance: Any) -> None:
+        import numpy as np
+        import torch
+
+        processor = instance["processor"]
+        model = instance["model"]
+        silence = np.zeros(settings.audio_target_sample_rate, dtype=np.float32)
+        feats = processor(
+            silence,
+            sampling_rate=settings.audio_target_sample_rate,
+            return_tensors="pt",
+        ).input_features
+        with torch.inference_mode():
+            _ = model.generate(
+                feats,
+                task="transcribe",
+                max_new_tokens=8,
+                return_timestamps=False,
+            )
+
+    return ModelSpec(
+        model_id=settings.whisper_model_name,
+        name="whisper-tiny",
+        modality="audio_asr",
+        device=settings.audio_device,
+        estimated_memory_mb=240.0,
+        is_heavy=True,
+        requires_download=False,
+        is_test_double=False,
+        idle_timeout_seconds=settings.model_idle_timeout_seconds,
+        repo_id=settings.whisper_model_id,
+        revision=settings.whisper_model_revision,
+        dimension=None,
+        max_sequence_length=448,
+        artifact_path=str(model_dir),
+        metadata={
+            "model_version": settings.whisper_model_version,
+            "license": "apache-2.0",
+            "expected_sample_rate": settings.audio_target_sample_rate,
+            "timestamps_supported": True,
+            "batch_size": settings.whisper_batch_size,
+            "local_files_only": True,
+            "trust_remote_code": False,
+        },
+        loader=_load_whisper,
+        unloader=_unload_whisper,
+        availability_checker=_check_audio_availability,
+        warmup_fn=_warmup_whisper,
+    )
+
+
 def register_default_models(model_manager: ModelManager, settings: Settings) -> None:
-    """Register approved NEXUS text and visual models lazily without loading weights."""
+    """Register approved NEXUS text, visual, and audio models lazily without loading weights."""
     minilm_spec = build_minilm_model_spec(settings)
     model_manager.register_model(minilm_spec, replace=True)
     clip_spec = build_clip_model_spec(settings)
     model_manager.register_model(clip_spec, replace=True)
+    whisper_spec = build_whisper_model_spec(settings)
+    model_manager.register_model(whisper_spec, replace=True)

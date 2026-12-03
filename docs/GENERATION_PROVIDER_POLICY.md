@@ -21,3 +21,4 @@
    - Unauthorized requests (`403 EXTERNAL_GENERATION_NOT_AUTHORIZED`) fail loudly and never fall back silently.
    - `401` invalid credentials and `504` gateway timeouts fail visibly so misconfigurations are surfaced rather than masked.
 6. **Usage & Latency Accounting**: Token counts (`input_tokens`, `output_tokens`, `total_tokens`) are recorded from actual SDK `usage_metadata` when returned by an external API and remain `null` in local extractive mode (never fabricated).
+7. **Audio Generation Modes**: `LocalExtractiveProvider` enters `audio_transcript_retrieval` when timestamped audio transcript excerpts (`[A#]`) are present cleanly; `GeminiGenerationProvider` enters `audio_transcript_grounded_llm` only when both config and per-request audio transcript consents are granted, injecting minimized transcript excerpts labeled `MODALITY=audio_transcript` without any raw audio upload.

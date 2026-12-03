@@ -229,6 +229,32 @@ class Settings(BaseSettings):
     structured_max_materialized_rows: int = Field(default=10_000, ge=100, le=50_000)
     structured_estimated_bytes_per_row: int = Field(default=1024, ge=128, le=16_384)
     structured_decimal_precision_digits: int = Field(default=12, ge=4, le=28)
+    # Phase 8 audio & Whisper Tiny speech recognition settings
+    audio_enabled: bool = True
+    audio_device: Literal["cpu"] = "cpu"
+    audio_torch_num_threads: int = Field(default=4, ge=1, le=16)
+    max_audio_upload_mb: int = Field(default=50, ge=1, le=100)
+    max_audio_duration_seconds: int = Field(default=1800, ge=10, le=3600)
+    max_audio_channels: int = Field(default=8, ge=1, le=16)
+    max_audio_sample_rate: int = Field(default=192_000, ge=8000, le=384_000)
+    audio_target_sample_rate: int = 16_000
+    audio_target_channels: int = 1
+    audio_decode_timeout_seconds: float = Field(default=120.0, ge=5.0, le=600.0)
+    whisper_model_id: str = "openai/whisper-tiny"
+    whisper_model_name: str = "whisper-tiny"
+    whisper_model_revision: str = "169d4a4341b33bc18d8881c4b69c2e104e1cc0af"
+    whisper_model_version: str = "whisper-tiny@169d4a4341b3"
+    whisper_batch_size: int = Field(default=1, ge=1, le=4)
+    whisper_window_seconds: int = Field(default=30, ge=5, le=30)
+    whisper_overlap_seconds: int = Field(default=2, ge=0, le=10)
+    whisper_max_segments_per_source: int = Field(default=2000, ge=10, le=10_000)
+    audio_search_default_top_k: int = Field(default=5, ge=1, le=20)
+    audio_search_max_top_k: int = Field(default=20, ge=1, le=50)
+    audio_min_similarity_score: float = Field(default=0.15, ge=-1.0, le=1.0)
+    rag_max_audio_evidence: int = Field(default=5, ge=1, le=10)
+    audio_external_max_payload_bytes: int = Field(default=32_768, ge=1024, le=262_144)
+    allow_external_audio_transcript_generation: bool = False
+    allow_external_raw_audio: bool = False
     multimodal_max_text_evidence: int = Field(default=5, ge=1, le=15)
     multimodal_max_visual_evidence: int = Field(default=3, ge=0, le=4)
     multimodal_hard_max_visual_evidence: int = Field(default=4, ge=1, le=4)
@@ -378,8 +404,10 @@ class Settings(BaseSettings):
             self.resolved_processed_dir / "visual",
             self.resolved_processed_dir / "visual" / "derivatives",
             self.resolved_processed_dir / "visual" / "thumbnails",
+            self.resolved_processed_dir / "audio",
             self.resolved_model_cache_dir,
             self.resolved_model_cache_dir / "vision",
+            self.resolved_model_cache_dir / "audio",
             self.resolved_tokenizer_dir,
             self.resolved_vectors_dir,
             self.resolved_backup_dir,
@@ -388,6 +416,7 @@ class Settings(BaseSettings):
             self.resolved_tmp_dir / "ingestion",
             self.resolved_tmp_dir / "ocr",
             self.resolved_tmp_dir / "vision",
+            self.resolved_tmp_dir / "audio",
             self.resolved_tmp_dir / "model_downloads",
             self.resolved_log_dir,
             self.resolved_tesseract_dir,

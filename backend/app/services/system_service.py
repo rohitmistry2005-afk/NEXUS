@@ -135,3 +135,54 @@ class SystemService:
                 "analytical_query_runs": run_cnt,
             },
         }
+
+    def get_audio_diagnostics(self) -> dict[str, Any]:
+        import importlib.util
+
+        from sqlalchemy import func, select
+
+        from backend.app.database.models.audio_asset import (
+            AudioAsset,
+            AudioSegment,
+            AudioTranscript,
+        )
+        from backend.app.ml.model_download import verify_local_audio_model
+
+        ver = verify_local_audio_model(self._settings)
+        with self._db.session_scope() as session:
+            asset_cnt = int(session.scalar(select(func.count()).select_from(AudioAsset)) or 0)
+            tr_cnt = int(session.scalar(select(func.count()).select_from(AudioTranscript)) or 0)
+            seg_cnt = int(session.scalar(select(func.count()).select_from(AudioSegment)) or 0)
+
+        return {
+            "audio_enabled": self._settings.audio_enabled,
+            "allow_external_audio_transcript_generation": (
+                self._settings.allow_external_audio_transcript_generation
+            ),
+            "allow_external_raw_audio": self._settings.allow_external_raw_audio,
+            "pyav_available": importlib.util.find_spec("av") is not None,
+            "whisper_model": {
+                "model_id": self._settings.whisper_model_id,
+                "revision": self._settings.whisper_model_revision,
+                "verified": ver.verified,
+                "status": ver.status,
+                "file_count": ver.file_count,
+                "total_size_bytes": ver.total_size_bytes,
+                "reason": ver.reason,
+            },
+            "limits": {
+                "max_audio_upload_mb": self._settings.max_audio_upload_mb,
+                "max_duration_seconds": self._settings.max_audio_duration_seconds,
+                "max_channels": self._settings.max_audio_channels,
+                "max_sample_rate": self._settings.max_audio_sample_rate,
+                "window_seconds": self._settings.whisper_window_seconds,
+                "window_overlap_seconds": self._settings.whisper_overlap_seconds,
+                "target_sample_rate": self._settings.audio_target_sample_rate,
+                "external_max_payload_bytes": self._settings.audio_external_max_payload_bytes,
+            },
+            "counts": {
+                "audio_assets": asset_cnt,
+                "audio_transcripts": tr_cnt,
+                "audio_segments": seg_cnt,
+            },
+        }

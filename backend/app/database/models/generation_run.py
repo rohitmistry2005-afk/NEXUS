@@ -81,6 +81,11 @@ class GenerationRun(Base):
     external_structured_payload_bytes: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0
     )
+    external_audio_transcript_authorized: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    audio_evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    external_audio_payload_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     analytical_query_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     token_estimation_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
     fallback_reason: Mapped[str | None] = mapped_column(String(256), nullable=True)

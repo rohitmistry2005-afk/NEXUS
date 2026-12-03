@@ -1,5 +1,6 @@
 """SQLAlchemy ORM models for NEXUS."""
 
+from backend.app.database.models.audio_asset import AudioAsset, AudioSegment, AudioTranscript
 from backend.app.database.models.chunk import Chunk, ChunkContentUnit
 from backend.app.database.models.citation import Citation
 from backend.app.database.models.content_unit import ContentUnit
@@ -54,4 +55,7 @@ __all__ = [
     "StructuredColumn",
     "StructuredRow",
     "AnalyticalQueryRun",
+    "AudioAsset",
+    "AudioTranscript",
+    "AudioSegment",
 ]

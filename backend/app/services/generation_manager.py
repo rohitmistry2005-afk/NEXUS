@@ -22,6 +22,7 @@ from backend.app.core.exceptions import (
 )
 from backend.app.core.logging import get_logger
 from backend.app.core.privacy import TransmissionStatus, sanitize_secret_text
+from backend.app.database.models.audio_asset import AudioAsset, AudioTranscript
 from backend.app.database.models.chunk import Chunk
 from backend.app.database.models.embedding_model import SourceIndexState, VectorReference
 from backend.app.database.models.knowledge_base import KnowledgeBase
@@ -39,6 +40,7 @@ from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.registry import GenerationProviderRegistry
 from backend.app.reasoning.citation_manager import CitationManager
 from backend.app.reasoning.rag_engine import RAGEngine
+from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.services.search_service import SearchService
 
 logger = get_logger("services.generation_manager")
@@ -55,6 +57,7 @@ class GenerationManager:
         search_service: SearchService,
         text_encoder: TextEncoder,
         provider_registry: GenerationProviderRegistry,
+        audio_search_service: AudioSearchService | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -71,6 +74,7 @@ class GenerationManager:
             search_service=search_service,
             text_encoder=text_encoder,
             provider_registry=provider_registry,
+            audio_search_service=audio_search_service,
         )
         self._active_lock = threading.Lock()
         self._active_cancels: dict[str, tuple[str, threading.Event]] = {}
@@ -89,6 +93,8 @@ class GenerationManager:
         allow_external_visual_generation: bool = False,
         include_structured_evidence: bool = True,
         allow_external_structured_generation: bool = False,
+        include_audio_evidence: bool = True,
+        allow_external_audio_transcript_generation: bool = False,
         top_k: int | None = None,
         correlation_id: str | None = None,
         external_cancel_event: threading.Event | None = None,
@@ -227,6 +233,10 @@ class GenerationManager:
                 allow_external_visual_generation=allow_external_visual_generation,
                 include_structured_evidence=include_structured_evidence,
                 allow_external_structured_generation=allow_external_structured_generation,
+                include_audio_evidence=include_audio_evidence,
+                allow_external_audio_transcript_generation=(
+                    allow_external_audio_transcript_generation
+                ),
                 top_k=top_k,
                 correlation_id=correlation_id,
                 cancel_event=cancel_ev,
@@ -356,6 +366,11 @@ class GenerationManager:
                     outcome.external_structured_payload_bytes
                 )
                 run_row.analytical_query_run_id = outcome.analytical_query_run_id
+                run_row.external_audio_transcript_authorized = (
+                    outcome.external_audio_transcript_authorized
+                )
+                run_row.audio_evidence_count = outcome.audio_evidence_count
+                run_row.external_audio_payload_bytes = outcome.external_audio_payload_bytes
                 run_row.token_estimation_method = outcome.token_estimation_method
                 run_row.fallback_reason = outcome.fallback_reason
                 run_row.completed_at = now
@@ -417,6 +432,11 @@ class GenerationManager:
                                 cit, "structured_query_run_id", None
                             ),
                             "cell_references": getattr(cit, "cell_references_json", None),
+                            "audio_asset_id": getattr(cit, "audio_asset_id", None),
+                            "audio_transcript_id": getattr(cit, "audio_transcript_id", None),
+                            "audio_start_ms": getattr(cit, "audio_start_ms", None),
+                            "audio_end_ms": getattr(cit, "audio_end_ms", None),
+                            "display_range": (cit.source_location_json or {}).get("display_range"),
                             "filename": cit.source_filename,
                             "content_generation": cit.content_generation,
                             "index_generation": cit.index_generation,
@@ -475,6 +495,9 @@ class GenerationManager:
             "structured_evidence_count": outcome.structured_evidence_count,
             "external_structured_payload_bytes": outcome.external_structured_payload_bytes,
             "analytical_query_run_id": outcome.analytical_query_run_id,
+            "external_audio_transcript_authorized": outcome.external_audio_transcript_authorized,
+            "audio_evidence_count": outcome.audio_evidence_count,
+            "external_audio_payload_bytes": outcome.external_audio_payload_bytes,
             "external_transmission_status": outcome.transmission_status,
             "external_attempts_count": outcome.provider_attempts_count,
             "external_retries_count": outcome.provider_retries_count,
@@ -526,6 +549,11 @@ class GenerationManager:
                     "structured_table_id": getattr(c, "structured_table_id", None),
                     "structured_query_run_id": getattr(c, "structured_query_run_id", None),
                     "cell_references": getattr(c, "cell_references_json", None),
+                    "audio_asset_id": getattr(c, "audio_asset_id", None),
+                    "audio_transcript_id": getattr(c, "audio_transcript_id", None),
+                    "audio_start_ms": getattr(c, "audio_start_ms", None),
+                    "audio_end_ms": getattr(c, "audio_end_ms", None),
+                    "display_range": (c.source_location_json or {}).get("display_range"),
                     "filename": c.source_filename,
                     "content_generation": c.content_generation,
                     "index_generation": c.index_generation,
@@ -557,6 +585,11 @@ class GenerationManager:
                 getattr(run, "external_structured_payload_bytes", 0)
             ),
             "analytical_query_run_id": getattr(run, "analytical_query_run_id", None),
+            "external_audio_transcript_authorized": bool(
+                getattr(run, "external_audio_transcript_authorized", False)
+            ),
+            "audio_evidence_count": int(getattr(run, "audio_evidence_count", 0)),
+            "external_audio_payload_bytes": int(getattr(run, "external_audio_payload_bytes", 0)),
             "external_transmission_status": run.transmission_status,
             "external_attempts_count": run.provider_attempts_count,
             "external_retries_count": run.provider_retries_count,
@@ -639,6 +672,61 @@ class GenerationManager:
                         return (
                             f"Analytical lineage hash mismatch detected for table "
                             f"'{ev.get('table_name')}'."
+                        )
+                continue
+
+            is_audio = (
+                eid.startswith("A")
+                or ev.get("modality") == "audio_transcript"
+                or ev.get("audio_asset_id") is not None
+            )
+            if is_audio:
+                a_asset = session.get(AudioAsset, str(ev["audio_asset_id"]))
+                a_tr = (
+                    session.get(AudioTranscript, str(ev["audio_transcript_id"]))
+                    if ev.get("audio_transcript_id")
+                    else None
+                )
+                if (
+                    a_asset is None
+                    or a_tr is None
+                    or a_asset.processing_status in ("STALE", "DELETING", "FAILED", "CANCELLED")
+                    or a_tr.status in ("STALE", "DELETING", "FAILED", "CANCELLED")
+                    or int(a_asset.content_generation) != int(src.content_generation)
+                    or int(a_tr.content_generation) != int(src.content_generation)
+                ):
+                    return (
+                        f"Cited audio transcript '{ev.get('source_filename')}' changed or "
+                        "became stale during generation."
+                    )
+                if ev.get("chunk_id"):
+                    chk = session.get(Chunk, str(ev["chunk_id"]))
+                    if chk is None or chk.content_hash != ev.get("chunk_content_hash"):
+                        return (
+                            f"Cited audio chunk '{ev.get('source_filename')}' changed or was "
+                            "removed during generation."
+                        )
+                    idx_state = session.query(SourceIndexState).filter_by(source_id=src.id).first()
+                    if idx_state is not None and idx_state.active_content_generation != int(
+                        ev["content_generation"]
+                    ):
+                        return (
+                            f"Audio vector index generation for '{ev.get('source_filename')}' "
+                            "became stale."
+                        )
+                    vref = (
+                        session.query(VectorReference)
+                        .filter_by(
+                            chunk_id=chk.id,
+                            content_generation=int(ev["content_generation"]),
+                            index_status="PUBLISHED",
+                        )
+                        .first()
+                    )
+                    if vref is None:
+                        return (
+                            f"Published audio vector reference for '{ev.get('source_filename')}' "
+                            "disappeared."
                         )
                 continue
 
@@ -823,6 +911,14 @@ class GenerationManager:
                 "source_id": cit.source_id,
                 "chunk_id": cit.chunk_id,
                 "visual_asset_id": cit.visual_asset_id,
+                "structured_table_id": getattr(cit, "structured_table_id", None),
+                "structured_query_run_id": getattr(cit, "structured_query_run_id", None),
+                "cell_references": getattr(cit, "cell_references_json", None),
+                "audio_asset_id": getattr(cit, "audio_asset_id", None),
+                "audio_transcript_id": getattr(cit, "audio_transcript_id", None),
+                "audio_start_ms": getattr(cit, "audio_start_ms", None),
+                "audio_end_ms": getattr(cit, "audio_end_ms", None),
+                "display_range": (cit.source_location_json or {}).get("display_range"),
                 "filename": cit.source_filename,
                 "content_generation": cit.content_generation,
                 "index_generation": cit.index_generation,
@@ -885,6 +981,16 @@ class GenerationManager:
                 "generation_latency_ms": run.generation_latency_ms,
                 "total_latency_ms": run.total_latency_ms,
                 "validation_status": run.validation_status,
+                "external_visual_authorized": bool(run.external_visual_authorized),
+                "visual_evidence_count": int(run.visual_evidence_count),
+                "external_image_payload_bytes": int(run.external_image_payload_bytes),
+                "external_audio_transcript_authorized": bool(
+                    getattr(run, "external_audio_transcript_authorized", False)
+                ),
+                "audio_evidence_count": int(getattr(run, "audio_evidence_count", 0)),
+                "external_audio_payload_bytes": int(
+                    getattr(run, "external_audio_payload_bytes", 0)
+                ),
                 "external_transmission_authorized": run.external_transmission_authorized,
                 "transmission_status": run.transmission_status,
                 "provider_attempts_count": run.provider_attempts_count,

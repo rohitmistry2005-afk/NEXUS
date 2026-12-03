@@ -30,6 +30,12 @@ _STRUCTURED_POLICY_ADDENDUM = (
     "exact computed numbers without modifying arithmetic results and cite with [T#]."
 )
 
+_AUDIO_POLICY_ADDENDUM = (
+    "\n9. When timestamped audio transcript evidence ([A1], [A2], ...) is provided, cite "
+    "ONLY verified [A#] identifiers alongside exact server timestamps; never invent spoken "
+    "words, speaker identities, or timestamps, and never claim to have listened to raw audio."
+)
+
 
 class PromptManager:
     """Manages immutable versioned system prompts for grounded generation."""
@@ -39,11 +45,17 @@ class PromptManager:
         return PROMPT_TEMPLATE_VERSION
 
     def get_system_instructions(
-        self, *, include_visual: bool = False, include_structured: bool = False
+        self,
+        *,
+        include_visual: bool = False,
+        include_structured: bool = False,
+        include_audio: bool = False,
     ) -> str:
         out = _SYSTEM_POLICY
         if include_visual:
             out += _MULTIMODAL_POLICY_ADDENDUM
         if include_structured:
             out += _STRUCTURED_POLICY_ADDENDUM
+        if include_audio:
+            out += _AUDIO_POLICY_ADDENDUM
         return out

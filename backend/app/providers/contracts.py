@@ -100,6 +100,32 @@ class PromptStructuredEvidence:
 
 
 @dataclass(frozen=True)
+class PromptAudioEvidence:
+    """Server-owned timestamped audio transcript evidence unit for prompt injection."""
+
+    evidence_id: str
+    audio_asset_id: str
+    transcript_id: str
+    source_id: str
+    chunk_id: str | None
+    source_filename: str
+    content_generation: int
+    index_generation: int
+    content_hash: str
+    start_ms: int
+    end_ms: int
+    display_range: str
+    text: str
+    score: float
+    segment_ids: list[str] = field(default_factory=list)
+    language: str | None = None
+    model_id: str | None = None
+    model_revision: str | None = None
+    timing_provenance: str | None = None
+    processing_completeness: str = "FULL"
+
+
+@dataclass(frozen=True)
 class GenerationRequest:
     """Provider-independent generation invocation request."""
 
@@ -117,6 +143,8 @@ class GenerationRequest:
     allow_external_visual: bool = False
     structured_evidences: list[PromptStructuredEvidence] = field(default_factory=list)
     allow_external_structured: bool = False
+    audio_evidences: list[PromptAudioEvidence] = field(default_factory=list)
+    allow_external_audio_transcript: bool = False
 
 
 @dataclass

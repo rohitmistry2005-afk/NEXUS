@@ -18,6 +18,7 @@ from backend.app.core.logging import get_logger
 from backend.app.core.resource_guard import ResourceGuard
 from backend.app.core.storage_manager import StorageManager
 from backend.app.core.worker_manager import WorkerExecutionContext
+from backend.app.database.models.audio_asset import AudioAsset, AudioTranscript
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.source_repository import SourceRepository
@@ -226,6 +227,11 @@ class TextEmbeddingJobHandler:
                         "page_number": c.page_number,
                         "token_count": c.token_count,
                         "content_hash": c.content_hash,
+                        "audio_asset_id": getattr(c, "audio_asset_id", None),
+                        "audio_transcript_id": getattr(c, "audio_transcript_id", None),
+                        "audio_start_ms": getattr(c, "audio_start_ms", None),
+                        "audio_end_ms": getattr(c, "audio_end_ms", None),
+                        "language": (c.metadata_json or {}).get("language"),
                     }
                 )
                 if point_id in existing_refs:
@@ -285,22 +291,35 @@ class TextEmbeddingJobHandler:
             # Stage 4: Upsert vectors into single-owner Qdrant collection
             qdrant_points: list[dict[str, Any]] = []
             for spec, vec in zip(chunk_specs, matrix, strict=True):
+                pt_payload: dict[str, Any] = {
+                    "chunk_id": spec["chunk_id"],
+                    "source_id": source_id,
+                    "knowledge_base_id": kb_id,
+                    "content_generation": target_generation,
+                    "model_version": self._settings.embedding_model_version,
+                    "file_type": file_ext,
+                    "chunk_index": spec["sequence_index"],
+                    "page_number": spec["page_number"],
+                    "token_count": spec["token_count"],
+                    "chunk_content_hash": spec["content_hash"],
+                }
+                if spec.get("audio_asset_id") is not None:
+                    pt_payload.update(
+                        {
+                            "record_type": "audio_transcript",
+                            "modality": "audio_transcript",
+                            "audio_asset_id": spec["audio_asset_id"],
+                            "audio_transcript_id": spec["audio_transcript_id"],
+                            "audio_start_ms": spec["audio_start_ms"],
+                            "audio_end_ms": spec["audio_end_ms"],
+                            "language": spec.get("language"),
+                        }
+                    )
                 qdrant_points.append(
                     {
                         "id": spec["point_id"],
                         "vector": vec.tolist(),
-                        "payload": {
-                            "chunk_id": spec["chunk_id"],
-                            "source_id": source_id,
-                            "knowledge_base_id": kb_id,
-                            "content_generation": target_generation,
-                            "model_version": self._settings.embedding_model_version,
-                            "file_type": file_ext,
-                            "chunk_index": spec["sequence_index"],
-                            "page_number": spec["page_number"],
-                            "token_count": spec["token_count"],
-                            "chunk_content_hash": spec["content_hash"],
-                        },
+                        "payload": pt_payload,
                     }
                 )
 
@@ -350,6 +369,30 @@ class TextEmbeddingJobHandler:
                 state_row.last_error = None
                 state_row.last_indexed_at = now
                 state_row.updated_at = now
+
+                # Update AudioAsset / AudioTranscript status cleanly to INDEXED when audio embedded
+                if any(s.get("audio_asset_id") for s in chunk_specs):
+                    asset_ids = {
+                        s["audio_asset_id"] for s in chunk_specs if s.get("audio_asset_id")
+                    }
+                    for aid in asset_ids:
+                        a_row = session.get(AudioAsset, aid)
+                        if a_row is not None and a_row.processing_status not in (
+                            "STALE",
+                            "DELETING",
+                        ):
+                            a_row.processing_status = "INDEXED"
+                            a_row.updated_at = now
+                    tr_ids = {
+                        s["audio_transcript_id"]
+                        for s in chunk_specs
+                        if s.get("audio_transcript_id")
+                    }
+                    for tid in tr_ids:
+                        t_row = session.get(AudioTranscript, tid)
+                        if t_row is not None and t_row.status not in ("STALE", "DELETING"):
+                            t_row.status = "INDEXED"
+                            t_row.updated_at = now
 
                 self._lifecycle.record_event(
                     session,

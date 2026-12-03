@@ -1,0 +1,30 @@
+[
+  {
+    "filename": "briefing_david.flac",
+    "voice": "David",
+    "reference_text": "Quarterly revenue reached forty two million dollars in the fourth quarter, driven primarily by enterprise cloud adoption.",
+    "duration_ms": 7648,
+    "size_bytes": 131946
+  },
+  {
+    "filename": "security_zira.flac",
+    "voice": "Zira",
+    "reference_text": "All external transmissions require explicit user consent, and raw audio files must never leave local storage.",
+    "duration_ms": 7668,
+    "size_bytes": 136590
+  },
+  {
+    "filename": "architecture_david.flac",
+    "voice": "David",
+    "reference_text": "The ingestion pipeline validates media headers before decoding bounded windows. Semantic retrieval pairs embeddings with SQLite provenance.",
+    "duration_ms": 9513,
+    "size_bytes": 163219
+  },
+  {
+    "filename": "operations_zira.flac",
+    "voice": "Zira",
+    "reference_text": "Customer support response latency improved by twenty five percent after deploying automated call transcript indexing.",
+    "duration_ms": 7568,
+    "size_bytes": 139060
+  }
+]
