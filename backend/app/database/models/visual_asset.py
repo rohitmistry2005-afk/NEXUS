@@ -75,6 +75,9 @@ class VisualAsset(Base):
     visual_index_generation: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    video_asset_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    video_frame_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    video_timestamp_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now

@@ -94,6 +94,20 @@ class Citation(Base):
     audio_start_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     audio_end_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     audio_segment_ids_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    video_asset_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("video_assets.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    video_frame_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("video_frames.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    video_timestamp_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    video_end_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     extraction_method: Mapped[str | None] = mapped_column(String(64), nullable=True)
     coordinate_space: Mapped[str | None] = mapped_column(String(32), nullable=True)
     model_revision: Mapped[str | None] = mapped_column(String(128), nullable=True)

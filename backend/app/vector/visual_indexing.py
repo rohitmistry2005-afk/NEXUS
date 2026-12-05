@@ -32,7 +32,7 @@ def build_visual_qdrant_payload(
     preprocessing_version: str,
 ) -> dict[str, Any]:
     """Build explicit metadata payload stored alongside each 512-d vector in nexus_visual_v1."""
-    return {
+    payload: dict[str, Any] = {
         "visual_asset_id": asset.id,
         "source_id": asset.source_id,
         "knowledge_base_id": asset.knowledge_base_id,
@@ -48,3 +48,14 @@ def build_visual_qdrant_payload(
         "model_revision": model_revision,
         "preprocessing_version": preprocessing_version,
     }
+    if getattr(asset, "video_asset_id", None) is not None:
+        payload.update(
+            {
+                "record_type": "video_frame",
+                "modality": "video_visual",
+                "video_asset_id": asset.video_asset_id,
+                "video_frame_id": asset.video_frame_id,
+                "video_timestamp_ms": asset.video_timestamp_ms,
+            }
+        )
+    return payload

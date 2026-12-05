@@ -22,7 +22,10 @@ from backend.app.core.exceptions import (
     UnsafeDocumentArchiveError,
     UnsupportedDocumentTypeError,
     UnsupportedEncodingError,
+    VideoValidationError,
 )
+from backend.app.video.contracts import SUPPORTED_VIDEO_EXTENSIONS
+from backend.app.video.video_validator import VideoValidator
 from backend.app.vision.image_validator import SUPPORTED_IMAGE_EXTENSIONS, ImageValidator
 
 SUPPORTED_EXTENSIONS: dict[str, tuple[str, str]] = {
@@ -42,6 +45,7 @@ SUPPORTED_EXTENSIONS: dict[str, tuple[str, str]] = {
     ),
     **{ext: ("image", mime) for ext, mime in SUPPORTED_IMAGE_EXTENSIONS.items()},
     **{ext: ("audio", mime) for ext, mime in SUPPORTED_AUDIO_EXTENSIONS.items()},
+    **{ext: ("video", mime) for ext, mime in SUPPORTED_VIDEO_EXTENSIONS.items()},
 }
 
 _UNSAFE_ARCHIVE_SUFFIXES = {
@@ -89,6 +93,7 @@ class DocumentValidator:
             "tsv": self._settings.max_csv_size_mb,
             "xlsx": self._settings.max_xlsx_size_mb,
             "audio": self._settings.max_audio_upload_mb,
+            "video": self._settings.max_video_upload_mb,
         }
         return int(mb_map[document_type] * 1024 * 1024)
 
@@ -118,6 +123,11 @@ class DocumentValidator:
         if doc_type == "audio" and not self._settings.audio_enabled:
             raise UnsupportedDocumentTypeError(
                 "Audio upload is disabled because NEXUS_AUDIO_ENABLED=false.",
+                details={"extension": ext},
+            )
+        if doc_type == "video" and not self._settings.video_enabled:
+            raise UnsupportedDocumentTypeError(
+                "Video upload is disabled because NEXUS_VIDEO_ENABLED=false.",
                 details={"extension": ext},
             )
         return ext, doc_type, canonical_mime
@@ -163,6 +173,21 @@ class DocumentValidator:
                 file_size_bytes=size_bytes,
                 page_count=1,
                 warnings=meta.warnings,
+            )
+        if doc_type == "video":
+            try:
+                vmeta = VideoValidator(self._settings).validate_video_file(
+                    file_path, original_filename=original_filename
+                )
+            except VideoValidationError as exc:
+                raise InvalidDocumentFormatError(exc.message, details=exc.details) from exc
+            return ValidationReport(
+                document_type="video",
+                canonical_media_type=vmeta.media_type or canonical_mime,
+                file_extension=ext,
+                file_size_bytes=size_bytes,
+                page_count=1,
+                warnings=vmeta.warnings,
             )
         if doc_type in ("csv", "tsv"):
             from backend.app.structured.csv_processor import decode_delimited_bytes

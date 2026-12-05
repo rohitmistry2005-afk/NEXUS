@@ -15,6 +15,7 @@ from backend.app.api.dependencies import (
     get_source_service,
     get_structured_service,
     get_table_search_service,
+    get_video_service,
     get_visual_service,
 )
 from backend.app.retrieval.table_search import TableSearchService
@@ -45,6 +46,7 @@ from backend.app.schemas.vector import (
     EmbedRequest,
     SourceIndexStatusResponse,
 )
+from backend.app.schemas.video import VideoAssetResponse, VideoFrameResponse
 from backend.app.schemas.vision import (
     OcrResultResponse,
     OcrTriggerRequest,
@@ -58,6 +60,7 @@ from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.ocr_service import OcrService
 from backend.app.services.source_service import SourceService
 from backend.app.services.structured_service import StructuredService
+from backend.app.services.video_service import VideoService
 from backend.app.services.visual_service import VisualService
 
 router = APIRouter(prefix="/sources", tags=["Sources"])
@@ -453,4 +456,28 @@ def get_source_audio_transcript(
 ) -> AudioTranscriptResponse:
     return AudioTranscriptResponse(
         **audio_service.get_source_transcript(str(source_id), offset=offset, limit=limit)
+    )
+
+
+@router.get("/{source_id}/video", response_model=VideoAssetResponse)
+def get_source_video_metadata(
+    source_id: UUID,
+    video_service: VideoService = Depends(get_video_service),
+) -> VideoAssetResponse:
+    return VideoAssetResponse(**video_service.get_source_video(str(source_id)))
+
+
+@router.get("/{source_id}/video/frames", response_model=PaginatedResponse[VideoFrameResponse])
+def list_source_video_frames(
+    source_id: UUID,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    video_service: VideoService = Depends(get_video_service),
+) -> PaginatedResponse[VideoFrameResponse]:
+    items, total = video_service.list_source_frames(str(source_id), offset=offset, limit=limit)
+    return PaginatedResponse(
+        items=[VideoFrameResponse(**item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
     )

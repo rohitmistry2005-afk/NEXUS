@@ -36,6 +36,15 @@ _AUDIO_POLICY_ADDENDUM = (
     "words, speaker identities, or timestamps, and never claim to have listened to raw audio."
 )
 
+_VIDEO_POLICY_ADDENDUM = (
+    "\n10. When video intelligence evidence is provided — sampled keyframes ([F1], [F2], ...), "
+    "video speech transcript excerpts ([S1], [S2], ...), and on-screen frame OCR ([O1], [O2], ...) "
+    "— distinguish clearly what was visually observed in discrete frames ([F#] at timestamp), "
+    "read in frame OCR ([O#]), or spoken in transcribed audio ([S#]). Cite ONLY approved "
+    "identifiers ([F#], [S#], [O#]) and NEVER claim continuous watching of un-sampled intervals "
+    "or unverified motion."
+)
+
 
 class PromptManager:
     """Manages immutable versioned system prompts for grounded generation."""
@@ -50,6 +59,7 @@ class PromptManager:
         include_visual: bool = False,
         include_structured: bool = False,
         include_audio: bool = False,
+        include_video: bool = False,
     ) -> str:
         out = _SYSTEM_POLICY
         if include_visual:
@@ -58,4 +68,6 @@ class PromptManager:
             out += _STRUCTURED_POLICY_ADDENDUM
         if include_audio:
             out += _AUDIO_POLICY_ADDENDUM
+        if include_video:
+            out += _VIDEO_POLICY_ADDENDUM
         return out

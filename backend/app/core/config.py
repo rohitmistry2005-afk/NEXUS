@@ -267,6 +267,30 @@ class Settings(BaseSettings):
     )
     allow_external_visual_generation: bool = False
 
+    # Phase 9 Video Intelligence settings
+    video_enabled: bool = True
+    max_video_upload_mb: int = Field(default=100, ge=1, le=500)
+    max_video_duration_seconds: int = Field(default=900, ge=5, le=1800)
+    max_video_width: int = Field(default=1920, ge=64, le=3840)
+    max_video_height: int = Field(default=1080, ge=64, le=2160)
+    max_video_fps: float = Field(default=60.0, gt=0.0, le=120.0)
+    video_decode_timeout_seconds: float = Field(default=180.0, gt=5.0, le=900.0)
+    video_max_retained_frames: int = Field(default=120, ge=4, le=300)
+    video_target_sampling_interval_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
+    video_max_ocr_frames: int = Field(default=60, ge=0, le=120)
+    video_scene_diff_threshold: float = Field(default=0.14, ge=0.02, le=0.9)
+    video_duplicate_hamming_threshold: int = Field(default=4, ge=0, le=16)
+    video_temporal_association_window_ms: int = Field(default=5000, ge=500, le=30000)
+    video_search_default_top_k: int = Field(default=5, ge=1, le=20)
+    video_search_max_top_k: int = Field(default=20, ge=1, le=50)
+    video_min_similarity_score: float = Field(default=0.15, ge=-1.0, le=1.0)
+    video_rag_max_frame_evidence: int = Field(default=3, ge=0, le=4)
+    video_rag_max_speech_evidence: int = Field(default=5, ge=0, le=10)
+    video_rag_max_ocr_evidence: int = Field(default=5, ge=0, le=10)
+    video_external_max_payload_bytes: int = Field(default=32_768, ge=1024, le=262_144)
+    allow_external_video_generation: bool = False
+    allow_external_raw_video: bool = False
+
     def get_gemini_api_key(self) -> str | None:
         if self.gemini_api_key is None:
             return None
@@ -405,6 +429,9 @@ class Settings(BaseSettings):
             self.resolved_processed_dir / "visual" / "derivatives",
             self.resolved_processed_dir / "visual" / "thumbnails",
             self.resolved_processed_dir / "audio",
+            self.resolved_processed_dir / "video",
+            self.resolved_processed_dir / "video" / "frames",
+            self.resolved_processed_dir / "video" / "thumbnails",
             self.resolved_model_cache_dir,
             self.resolved_model_cache_dir / "vision",
             self.resolved_model_cache_dir / "audio",
@@ -417,6 +444,7 @@ class Settings(BaseSettings):
             self.resolved_tmp_dir / "ocr",
             self.resolved_tmp_dir / "vision",
             self.resolved_tmp_dir / "audio",
+            self.resolved_tmp_dir / "video",
             self.resolved_tmp_dir / "model_downloads",
             self.resolved_log_dir,
             self.resolved_tesseract_dir,

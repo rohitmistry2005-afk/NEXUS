@@ -31,6 +31,7 @@ from backend.app.database.repositories.vector_repository import (
     SourceIndexStateRepository,
     VectorReferenceRepository,
 )
+from backend.app.database.repositories.video_repository import VideoRepository
 from backend.app.database.repositories.visual_repository import VisualAssetRepository
 from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.contracts import SourceStatus
@@ -202,6 +203,9 @@ class SourceService:
             audio_stale_count = AudioRepository().mark_stale_for_source(
                 session, source_id=source_id
             )
+            video_stale_count = VideoRepository().mark_prior_generations_stale(
+                session, source_id=source_id, keep_generation=prev_gen + 1
+            )
             visual_point_ids = self._visual_repo.mark_vector_refs_stale(
                 session, source_id=source_id, exclude_generation=None
             )
@@ -250,12 +254,17 @@ class SourceService:
                         },
                     )
             if visual_point_ids:
+                evt_type = (
+                    LifecycleEventType.VIDEO_VECTOR_DELETION_REQUESTED
+                    if video_stale_count > 0
+                    else LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED
+                )
                 LifecycleService().record_event(
                     session,
                     source_id=source.id,
                     knowledge_base_id=kb_id,
                     content_generation=prev_gen,
-                    event_type=LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED,
+                    event_type=evt_type,
                     payload={
                         "collection_name": self._storage.settings.qdrant_visual_collection_name,
                         "deleted_source_id": source.id,
@@ -292,12 +301,14 @@ class SourceService:
                     ) from exc
 
         VisualAssetManager(self._storage.settings).cleanup_source_files(kb_id, source_id)
-        for audio_dir in (
+        for media_dir in (
             self._storage.settings.resolved_processed_dir / "audio" / kb_id / source_id,
             self._storage.settings.resolved_tmp_dir / "audio" / source_id,
+            self._storage.settings.resolved_processed_dir / "video" / kb_id / source_id,
+            self._storage.settings.resolved_tmp_dir / "video" / source_id,
         ):
-            if audio_dir.exists() and audio_dir.is_dir():
-                shutil.rmtree(audio_dir, ignore_errors=True)
+            if media_dir.exists() and media_dir.is_dir():
+                shutil.rmtree(media_dir, ignore_errors=True)
 
         vector_cleaned = False
         visual_cleaned = False
@@ -359,7 +370,10 @@ class SourceService:
                     for pending_evt in self._lifecycle_repo.list_pending(session, limit=200):
                         if (
                             pending_evt.event_type
-                            == LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED.value
+                            in (
+                                LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED.value,
+                                LifecycleEventType.VIDEO_VECTOR_DELETION_REQUESTED.value,
+                            )
                             and pending_evt.source_id == source_id
                         ):
                             self._lifecycle_repo.mark_completed(session, pending_evt)

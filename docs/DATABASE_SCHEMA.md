@@ -1,4 +1,4 @@
-# NEXUS Database Schema (Phases 2–6)
+# NEXUS Database Schema (Phases 2–9)
 
 ## Engine & Migrations
 
@@ -52,3 +52,9 @@ erDiagram
 23. **`structured_rows`**: Bounded row storage preserving both verbatim `raw_cells_json` and normalized `typed_cells_json` plus deterministic `row_hash` (`uq_structured_row_tbl_idx`).
 24. **`analytical_query_runs`**: Auditable record of each `StructuredQueryPlan`, `validation_status`, `execution_status`, `result_rows_json`, `result_summary_json`, `citation_refs_json`, `row_count_scanned`, `execution_ms`, plus Phase 7.1 (`0010`) lineage fields (`dataset_id`, `source_id`, `content_generation`, `plan_version`, `plan_hash`, `result_hash`, `precision_policy`, `completeness_status`, `lineage_json`, `updated_at`).
 - Also adds `alembic_version` (`28` total SQLite tables after `0012_audio_reliability_hardening`: Phase 8 adds `audio_assets`, `audio_transcripts`, `audio_segments` + `content_units`/`chunks`/`citations`/`generation_runs` audio provenance; Phase 8.1 adds `stream_start_ms`, `container_origin_ms`, `timing_provenance` on `audio_assets`/`audio_segments` plus `declared_duration_ms`, `decoded_duration_ms`, `decoded_sample_count`, `corrupted_packet_count`, `estimated_lost_ms`, `silence_window_count`, `coverage_metadata_json` on `audio_transcripts`), atop Phases 0–7.1.
+
+## Phase 9 Video Intelligence Tables (Migration `0013_video_intelligence_schema`, `30` Total SQLite Tables)
+
+29. **`video_assets`**: Tracks source-scoped validated video container/stream properties (`container_format`, `codec`, `duration_ms`, `width`, `height`, `fps`, `rotation_degrees`, `has_audio`, `audio_codec`, `audio_sample_rate`, `audio_channels`), canonical timeline provenance (`stream_start_ms`, `container_origin_ms`, `timing_provenance`), sampling policy (`frame_sampling_policy_json`), frame counts (`decoded_frame_count`, `retained_frame_count`, `unique_frame_count`, `ocr_evaluated_count`), corruption telemetry (`corrupted_packet_count`, `estimated_lost_ms`), and `processing_completeness`.
+30. **`video_frames`**: Stores sampled keyframes linked to `video_assets` (`frame_index`, `timestamp_ms`, `duration_hint_ms`, `timing_provenance`, `extraction_reason`, `scene_score`, optional bridged `visual_asset_id`, `is_duplicate`, `duplicate_of_frame_index`, `duplicate_hamming`, SHA-256 `image_hash`, `perceptual_hash`, managed PNG/thumbnail references, `ocr_text_preview`, `ocr_word_count`, `ocr_status`).
+- Extends `content_units`, `chunks`, `visual_assets`, and `citations` with `video_asset_id`, `video_frame_id`, and `video_timestamp_ms`, and extends `generation_runs` with `external_video_authorized`, `video_frame_evidence_count`, `video_speech_evidence_count`, `video_ocr_evidence_count`, and `external_video_payload_bytes`.

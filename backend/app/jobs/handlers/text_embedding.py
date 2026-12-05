@@ -125,6 +125,15 @@ class TextEmbeddingJobHandler:
             )
             generation_chunks = [c for c in chunks if c.content_generation == target_generation]
             if not generation_chunks:
+                if source.chunk_count == 0 and total_chunks == 0:
+                    return {
+                        "source_id": source_id,
+                        "content_generation": target_generation,
+                        "collection_name": self._vector_store.collection_name,
+                        "embedded_chunks": 0,
+                        "skipped": True,
+                        "reason": "no_text_chunks",
+                    }
                 raise EmbeddingGenerationError(
                     "Committed chunks do not match current source content_generation.",
                     details={
@@ -231,6 +240,9 @@ class TextEmbeddingJobHandler:
                         "audio_transcript_id": getattr(c, "audio_transcript_id", None),
                         "audio_start_ms": getattr(c, "audio_start_ms", None),
                         "audio_end_ms": getattr(c, "audio_end_ms", None),
+                        "video_asset_id": getattr(c, "video_asset_id", None),
+                        "video_frame_id": getattr(c, "video_frame_id", None),
+                        "video_timestamp_ms": getattr(c, "video_timestamp_ms", None),
                         "language": (c.metadata_json or {}).get("language"),
                     }
                 )
@@ -303,7 +315,33 @@ class TextEmbeddingJobHandler:
                     "token_count": spec["token_count"],
                     "chunk_content_hash": spec["content_hash"],
                 }
-                if spec.get("audio_asset_id") is not None:
+                has_video = spec.get("video_asset_id") is not None
+                has_audio = spec.get("audio_asset_id") is not None
+                if has_video and has_audio:
+                    pt_payload.update(
+                        {
+                            "record_type": "video_transcript",
+                            "modality": "video_transcript",
+                            "video_asset_id": spec["video_asset_id"],
+                            "video_timestamp_ms": spec["video_timestamp_ms"],
+                            "audio_asset_id": spec["audio_asset_id"],
+                            "audio_transcript_id": spec["audio_transcript_id"],
+                            "audio_start_ms": spec["audio_start_ms"],
+                            "audio_end_ms": spec["audio_end_ms"],
+                            "language": spec.get("language"),
+                        }
+                    )
+                elif spec.get("video_asset_id") is not None:
+                    pt_payload.update(
+                        {
+                            "record_type": "video_ocr",
+                            "modality": "video_ocr",
+                            "video_asset_id": spec["video_asset_id"],
+                            "video_frame_id": spec["video_frame_id"],
+                            "video_timestamp_ms": spec["video_timestamp_ms"],
+                        }
+                    )
+                elif spec.get("audio_asset_id") is not None:
                     pt_payload.update(
                         {
                             "record_type": "audio_transcript",

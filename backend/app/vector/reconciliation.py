@@ -59,12 +59,17 @@ class VectorReconciliationService:
                 in (
                     LifecycleEventType.VECTOR_DELETION_REQUESTED.value,
                     LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED.value,
+                    LifecycleEventType.VIDEO_VECTOR_DELETION_REQUESTED.value,
+                    LifecycleEventType.AUDIO_VECTOR_DELETION_REQUESTED.value,
                 )
             ]
 
         for evt in target_events:
             payload = dict(evt.payload_json or {})
-            is_visual = evt.event_type == LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED.value
+            is_visual = evt.event_type in (
+                LifecycleEventType.VISUAL_VECTOR_DELETION_REQUESTED.value,
+                LifecycleEventType.VIDEO_VECTOR_DELETION_REQUESTED.value,
+            )
             target_col = str(
                 payload.get("collection_name")
                 or (

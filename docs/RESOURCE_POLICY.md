@@ -1,4 +1,4 @@
-# NEXUS Resource Protection Policy (Phases 0–7)
+# NEXUS Resource Protection Policy (Phases 0–9)
 
 ## Enforced Hardware & Storage Thresholds
 
@@ -30,4 +30,4 @@
 
 - Summing RSS across parent and child processes on Windows may double-count shared DLLs/Python runtime binaries.
 - Application-level safeguards govern NEXUS processes only and cannot restrain external OS software.
-- **Phase 8 Audio Bounds**: Peak project storage footprint after installing `av==19.0.2` (`~68 MiB` unpacked) and verified `openai/whisper-tiny` (`155,434,424` B) is `2.0697 GiB` (`2,222,309,224` B) vs the `3.0 GB` budget (`10.0 GB` ceiling); decoded windows stream incrementally (`30 s` / `2 s` overlap, `max_audio_duration_seconds=1800`, `max_audio_upload_mb=50`, `max_active_models=1`, `622.41 MB` measured peak RSS).
+- **Phase 8–9 Media & Video Bounds**: Project storage footprint after Phase 9 implementation and verification is `2.0719 GB` (`2,224,654,168` B) vs the `3.0 GB` budget (`10.0 GB` max ceiling). Audio streams incrementally (`30 s` / `2 s` overlap, `max_audio_duration_seconds=1800`, `max_audio_upload_mb=50`); video enforces `max_video_upload_mb=100`, `max_video_duration_seconds=900`, `max_video_width=1920`, `max_video_height=1080`, `max_video_fps=60.0`, `video_decode_timeout_seconds=180.0`, `video_max_retained_frames=120`, `video_target_sampling_interval_seconds=5.0`, `video_max_ocr_frames=60`, `video_duplicate_hamming_threshold=4`, `video_external_max_payload_bytes=32768`, and `max_active_models=1` (`benchmark_video.py` RSS: `679.62 MB` Whisper / `1087.93 MB` CLIP / `590.55 MB` MiniLM with automatic unloading).

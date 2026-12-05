@@ -24,6 +24,7 @@ from backend.app.database.models.structured_data import (
     StructuredRow,
     StructuredTable,
 )
+from backend.app.database.models.video_asset import VideoAsset, VideoFrame
 from backend.app.database.models.visual_asset import (
     VisualAsset,
     VisualAssetOccurrence,
@@ -58,4 +59,6 @@ __all__ = [
     "AudioAsset",
     "AudioTranscript",
     "AudioSegment",
+    "VideoAsset",
+    "VideoFrame",
 ]

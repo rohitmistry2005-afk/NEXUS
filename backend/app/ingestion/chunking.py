@@ -154,7 +154,9 @@ class TokenAwareChunker:
             ]
             if audio_units:
                 first_au = audio_units[0]
-                chunk_meta["modality"] = "audio_transcript"
+                chunk_meta["modality"] = str(
+                    first_au.metadata.get("modality") or "audio_transcript"
+                )
                 chunk_meta["audio_asset_id"] = first_au.metadata.get("audio_asset_id")
                 chunk_meta["audio_transcript_id"] = first_au.metadata.get("audio_transcript_id")
                 starts = [
@@ -189,6 +191,32 @@ class TokenAwareChunker:
                     if first_au.metadata.get(key) is not None:
                         chunk_meta[key] = first_au.metadata[key]
 
+            video_units = [
+                s.unit for s in segs if s.unit.metadata.get("video_asset_id") is not None
+            ]
+            if video_units:
+                first_vu = video_units[0]
+                v_mod = str(first_vu.metadata.get("modality") or "")
+                if v_mod in ("video_ocr", "video_transcript"):
+                    chunk_meta["modality"] = v_mod
+                chunk_meta["video_asset_id"] = first_vu.metadata.get("video_asset_id")
+                if first_vu.metadata.get("video_frame_id") is not None:
+                    chunk_meta["video_frame_id"] = first_vu.metadata.get("video_frame_id")
+                if first_vu.metadata.get("frame_index") is not None:
+                    chunk_meta["frame_index"] = int(first_vu.metadata["frame_index"])
+                v_ts_list = [
+                    int(u.metadata["video_timestamp_ms"])
+                    for u in video_units
+                    if u.metadata.get("video_timestamp_ms") is not None
+                ]
+                if v_ts_list:
+                    chunk_meta["video_timestamp_ms"] = min(v_ts_list)
+                elif chunk_meta.get("audio_start_ms") is not None:
+                    chunk_meta["video_timestamp_ms"] = int(chunk_meta["audio_start_ms"])
+                for key in ("visual_asset_id", "timing_provenance"):
+                    if first_vu.metadata.get(key) is not None:
+                        chunk_meta[key] = first_vu.metadata[key]
+
             chunks.append(
                 ChunkRecord(
                     sequence_index=len(chunks),
@@ -217,16 +245,26 @@ class TokenAwareChunker:
                 window = [seg]
                 continue
 
+            prev_u = window[-1].unit
+            cur_mod = seg.unit.metadata.get("modality")
+            prev_mod = prev_u.metadata.get("modality")
+            cur_vf = seg.unit.metadata.get("video_frame_id")
+            prev_vf = prev_u.metadata.get("video_frame_id")
+            boundary_break = (
+                cur_mod in ("video_ocr", "video_transcript")
+                or prev_mod in ("video_ocr", "video_transcript")
+            ) and (cur_mod != prev_mod or (cur_mod == "video_ocr" and cur_vf != prev_vf))
+
             # Check actual token count when joining with separator
             candidate_text = "\n\n".join([*(s.text for s in window), seg.text])
             candidate_tokens = self._tokenizer.count_tokens(candidate_text)
-            if candidate_tokens <= target_tokens:
+            if not boundary_break and candidate_tokens <= target_tokens:
                 window.append(seg)
             else:
                 _emit_window(window)
-                # Build bounded overlap tail strictly <= overlap_tokens
+                # Build bounded overlap tail strictly <= overlap_tokens (never cross video boundary)
                 tail: list[_AtomicSegment] = []
-                if overlap_tokens > 0:
+                if overlap_tokens > 0 and not boundary_break:
                     for prev_seg in reversed(window):
                         if prev_seg.token_count > overlap_tokens:
                             break

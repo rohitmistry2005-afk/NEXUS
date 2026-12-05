@@ -189,37 +189,93 @@ class GeminiGenerationProvider(GenerationProvider):
                     f"{lang_note})\n{ae.text}"
                 )
 
-        if not (request.visual_evidences and request.allow_external_visual):
+        if request.allow_external_video:
+            if request.video_speech_evidences:
+                parts.append(
+                    "VIDEO SPEECH TRANSCRIPT EXCERPTS (MODALITY=video_transcript; CITE [S#] "
+                    "WITH EXACT TIMESTAMPS; RAW VIDEO/AUDIO WAS NOT TRANSMITTED):"
+                )
+                for se in request.video_speech_evidences:
+                    lang_note = f", language={se.language}" if se.language else ""
+                    parts.append(
+                        f"[{se.evidence_id}] ({se.source_filename}, {se.display_range}"
+                        f"{lang_note})\n{se.text}"
+                    )
+            if request.video_ocr_evidences:
+                parts.append(
+                    "VIDEO ON-SCREEN FRAME OCR EXCERPTS (MODALITY=video_ocr; CITE [O#] WITH "
+                    "FRAME TIMESTAMPS):"
+                )
+                for oe in request.video_ocr_evidences:
+                    parts.append(
+                        f"[{oe.evidence_id}] ({oe.source_filename}, frame #{oe.frame_index} at "
+                        f"{oe.display_timestamp})\n{oe.text}"
+                    )
+
+        has_visual_imgs = bool(request.visual_evidences and request.allow_external_visual)
+        has_vframe_imgs = bool(request.video_frame_evidences and request.allow_external_video)
+        if not has_visual_imgs and not has_vframe_imgs:
             parts.append(f"USER QUESTION:\n{request.question}")
             return "\n\n".join(parts)
 
         from google.genai import types
 
-        parts.append(
-            "VISUAL EVIDENCE ASSETS (cite inline and in claims using exact [V#] identifiers):"
-        )
+        if has_visual_imgs:
+            parts.append(
+                "VISUAL EVIDENCE ASSETS (cite inline and in claims using exact [V#] identifiers):"
+            )
+        if has_vframe_imgs:
+            parts.append(
+                "SAMPLED VIDEO KEYFRAMES (cite inline and in claims using exact [F#] identifiers; "
+                "these are discrete sampled still frames, NOT continuous video):"
+            )
         content_items: list[Any] = ["\n\n".join(parts)]
         preprocessor = ImagePreprocessor(self._settings)
         max_bytes = self._settings.multimodal_external_max_payload_bytes
         max_per_image = self._settings.multimodal_external_max_image_bytes
         total_sent = 0
-        for ve in request.visual_evidences:
-            if not ve.derivative_storage_reference:
-                continue
-            try:
-                deriv_path = preprocessor.verify_managed_derivative(ve.derivative_storage_reference)
-            except Exception:
-                continue
-            raw_bytes = deriv_path.read_bytes()
-            if len(raw_bytes) > max_per_image or (total_sent + len(raw_bytes) > max_bytes):
-                continue
-            total_sent += len(raw_bytes)
-            vloc = f"{ve.source_filename}, {ve.asset_type}"
-            if ve.page_number is not None:
-                vloc += f", p. {ve.page_number}"
-            ocr_note = f"\nOCR preview: {ve.ocr_text_preview}" if ve.ocr_text_preview else ""
-            content_items.append(f"[{ve.evidence_id}] ({vloc}){ocr_note}")
-            content_items.append(types.Part.from_bytes(data=raw_bytes, mime_type=ve.media_type))
+        if has_visual_imgs:
+            for ve in request.visual_evidences:
+                if not ve.derivative_storage_reference:
+                    continue
+                try:
+                    deriv_path = preprocessor.verify_managed_derivative(
+                        ve.derivative_storage_reference
+                    )
+                except Exception:
+                    continue
+                raw_bytes = deriv_path.read_bytes()
+                if len(raw_bytes) > max_per_image or (total_sent + len(raw_bytes) > max_bytes):
+                    continue
+                total_sent += len(raw_bytes)
+                vloc = f"{ve.source_filename}, {ve.asset_type}"
+                if ve.page_number is not None:
+                    vloc += f", p. {ve.page_number}"
+                ocr_note = f"\nOCR preview: {ve.ocr_text_preview}" if ve.ocr_text_preview else ""
+                content_items.append(f"[{ve.evidence_id}] ({vloc}){ocr_note}")
+                content_items.append(types.Part.from_bytes(data=raw_bytes, mime_type=ve.media_type))
+
+        if has_vframe_imgs:
+            for fe in request.video_frame_evidences:
+                if not fe.derivative_storage_reference:
+                    continue
+                try:
+                    deriv_path = preprocessor.verify_managed_derivative(
+                        fe.derivative_storage_reference
+                    )
+                except Exception:
+                    continue
+                raw_bytes = deriv_path.read_bytes()
+                if len(raw_bytes) > max_per_image or (total_sent + len(raw_bytes) > max_bytes):
+                    continue
+                total_sent += len(raw_bytes)
+                floc = (
+                    f"{fe.source_filename}, frame #{fe.frame_index} at "
+                    f"{fe.display_timestamp} ({fe.extraction_reason})"
+                )
+                ocr_note = f"\nFrame OCR: {fe.ocr_text_preview}" if fe.ocr_text_preview else ""
+                content_items.append(f"[{fe.evidence_id}] ({floc}){ocr_note}")
+                content_items.append(types.Part.from_bytes(data=raw_bytes, mime_type=fe.media_type))
 
         content_items.append(f"USER QUESTION:\n{request.question}")
         return content_items
@@ -336,6 +392,13 @@ class GeminiGenerationProvider(GenerationProvider):
                             or (request.structured_evidences and request.allow_external_structured)
                         ):
                             resp.generation_mode = "audio_transcript_grounded_llm"
+                    if request.allow_external_video and (
+                        request.video_frame_evidences
+                        or request.video_speech_evidences
+                        or request.video_ocr_evidences
+                    ):
+                        resp.transmitted_categories.append("minimized_video_derived_evidence")
+                        resp.generation_mode = "video_multimodal_grounded_llm"
                     return resp
                 except InvalidProviderResponseError as parse_exc:
                     parse_exc.details.update(

@@ -186,3 +186,45 @@ class SystemService:
                 "audio_segments": seg_cnt,
             },
         }
+
+    def get_video_diagnostics(self) -> dict[str, Any]:
+        import importlib.util
+
+        from backend.app.database.repositories.video_repository import VideoRepository
+        from backend.app.ml.model_download import (
+            verify_local_audio_model,
+            verify_local_visual_model,
+        )
+        from backend.app.vision.ocr_engine import TesseractOcrEngine
+
+        with self._db.session_scope() as session:
+            counts = VideoRepository().count_diagnostics(session)
+
+        return {
+            "video_enabled": self._settings.video_enabled,
+            "allow_external_video_generation": self._settings.allow_external_video_generation,
+            "allow_external_raw_video": self._settings.allow_external_raw_video,
+            "pyav_available": importlib.util.find_spec("av") is not None,
+            "clip_verified": verify_local_visual_model(self._settings).verified,
+            "whisper_verified": verify_local_audio_model(self._settings).verified,
+            "tesseract_available": TesseractOcrEngine(self._settings)
+            .get_availability()
+            .get("available"),
+            "limits": {
+                "max_video_upload_mb": self._settings.max_video_upload_mb,
+                "max_duration_seconds": self._settings.max_video_duration_seconds,
+                "max_width": self._settings.max_video_width,
+                "max_height": self._settings.max_video_height,
+                "max_fps": self._settings.max_video_fps,
+                "max_retained_frames": self._settings.video_max_retained_frames,
+                "target_sampling_interval_seconds": (
+                    self._settings.video_target_sampling_interval_seconds
+                ),
+                "max_ocr_frames": self._settings.video_max_ocr_frames,
+                "temporal_association_window_ms": (
+                    self._settings.video_temporal_association_window_ms
+                ),
+                "external_max_payload_bytes": self._settings.video_external_max_payload_bytes,
+            },
+            "counts": counts,
+        }

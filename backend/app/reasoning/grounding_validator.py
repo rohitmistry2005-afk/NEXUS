@@ -68,7 +68,7 @@ class GroundingValidator:
                     seen_valid.add(eid)
                     valid_ids.append(eid)
 
-        for match in re.finditer(r"\[([EVTA]\d+)\]", payload.answer):
+        for match in re.finditer(r"\[([EVTAFSO]\d+)\]", payload.answer):
             eid = match.group(1).upper()
             ev = evidence_map.get(eid)
             if ev is None or str(ev["knowledge_base_id"]) != str(knowledge_base_id):
@@ -104,7 +104,7 @@ class GroundingValidator:
                 unverified_quotes.append(q_match.group(1)[:120])
 
         # Lightweight lexical consistency check (signalled only as warning, never as entailment)
-        has_visual_citation = any(eid.startswith("V") for eid in valid_ids)
+        has_visual_citation = any(eid[:1] in ("V", "F") for eid in valid_ids)
         ans_words = set(_WORD_RE.findall(payload.answer.lower()))
         ev_words = set(_WORD_RE.findall(cited_texts_norm))
         if ans_words and ev_words and not has_visual_citation:
@@ -122,14 +122,14 @@ class GroundingValidator:
             trimmed = line.strip()
             if not trimmed:
                 continue
-            block_match = re.match(r"^\[([EV]\d+)\]\s+\([^)]+\)", trimmed)
+            block_match = re.match(r"^\[([EVTAFSO]\d+)\]\s+\([^)]+\)", trimmed)
             if block_match and block_match.group(1).upper() in evidence_map:
                 continue
             for seg in re.split(r"(?<=[.!?])\s+", trimmed):
                 seg_clean = seg.strip()
                 if len(seg_clean) < 20:
                     continue
-                markers = [m.upper() for m in re.findall(r"\[([EV]\d+)\]", seg_clean)]
+                markers = [m.upper() for m in re.findall(r"\[([EVTAFSO]\d+)\]", seg_clean)]
                 if not any(m in evidence_map for m in markers):
                     uncited_sentences += 1
 

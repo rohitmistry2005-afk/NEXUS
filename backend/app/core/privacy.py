@@ -12,6 +12,7 @@ from backend.app.core.exceptions import (
     ExternalAudioNotAuthorizedError,
     ExternalGenerationNotAuthorizedError,
     ExternalStructuredNotAuthorizedError,
+    ExternalVideoNotAuthorizedError,
     ExternalVisualNotAuthorizedError,
 )
 
@@ -267,3 +268,71 @@ class PrivacyGate:
                 }
             )
         return minimized
+
+    def evaluate_external_video_request(
+        self,
+        *,
+        requested_provider: str,
+        request_allows_external: bool,
+        request_allows_external_video: bool,
+        request_allows_raw_video: bool = False,
+        video_text_payload_bytes: int = 0,
+        video_frame_payload_bytes: int = 0,
+        existing_visual_payload_bytes: int = 0,
+        video_frame_count: int = 0,
+        existing_visual_count: int = 0,
+    ) -> bool:
+        """Enforce strict opt-in & raw-video block before sending video derivatives/excerpts."""
+        norm_provider = (requested_provider or "local").strip().lower()
+        if norm_provider == "local":
+            return False
+        if request_allows_raw_video or self._settings.allow_external_raw_video:
+            raise ExternalVideoNotAuthorizedError(
+                "External transmission of raw video or raw audio binaries is strictly prohibited.",
+                details={"provider": norm_provider, "raw_video_blocked": True},
+            )
+        if not (request_allows_external and self._settings.allow_external_generation):
+            raise ExternalVideoNotAuthorizedError(
+                "External generation authorization is required before transmitting video "
+                "derivatives or transcript/OCR excerpts.",
+                details={"provider": norm_provider},
+            )
+        if not request_allows_external_video:
+            raise ExternalVideoNotAuthorizedError(
+                "Per-request video transmission consent is required "
+                "(allow_external_video_generation=true).",
+                details={"provider": norm_provider, "per_request_video_opt_in": False},
+            )
+        if not self._settings.allow_external_video_generation:
+            raise ExternalVideoNotAuthorizedError(
+                "External video transmission is disabled by "
+                "NEXUS_ALLOW_EXTERNAL_VIDEO_GENERATION=false.",
+                details={"provider": norm_provider, "config_video_enabled": False},
+            )
+        if video_text_payload_bytes > self._settings.video_external_max_payload_bytes:
+            raise ExternalVideoNotAuthorizedError(
+                "External video speech/OCR payload exceeds configured privacy byte ceiling.",
+                details={
+                    "video_text_payload_bytes": video_text_payload_bytes,
+                    "max_payload_bytes": self._settings.video_external_max_payload_bytes,
+                },
+            )
+        total_img_bytes = int(existing_visual_payload_bytes) + int(video_frame_payload_bytes)
+        if total_img_bytes > self._settings.multimodal_external_max_payload_bytes:
+            raise ExternalVideoNotAuthorizedError(
+                "Combined outbound visual & video frame payload exceeds image privacy byte cap.",
+                details={
+                    "total_image_bytes": total_img_bytes,
+                    "max_payload_bytes": self._settings.multimodal_external_max_payload_bytes,
+                },
+            )
+        total_imgs = int(existing_visual_count) + int(video_frame_count)
+        if total_imgs > self._settings.multimodal_hard_max_visual_evidence:
+            raise ExternalVideoNotAuthorizedError(
+                "Combined outbound image & video frame count exceeds hard visual limit.",
+                details={
+                    "total_image_count": total_imgs,
+                    "hard_max": self._settings.multimodal_hard_max_visual_evidence,
+                },
+            )
+        return True

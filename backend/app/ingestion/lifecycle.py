@@ -42,6 +42,9 @@ class LifecycleEventType(StrEnum):
     # Phase 8 audio intelligence & Whisper transcript events
     AUDIO_TRANSCRIPTION_COMPLETED = "AUDIO_TRANSCRIPTION_COMPLETED"
     AUDIO_VECTOR_DELETION_REQUESTED = "AUDIO_VECTOR_DELETION_REQUESTED"
+    # Phase 9 video intelligence events
+    VIDEO_PROCESSING_COMPLETED = "VIDEO_PROCESSING_COMPLETED"
+    VIDEO_VECTOR_DELETION_REQUESTED = "VIDEO_VECTOR_DELETION_REQUESTED"
 
 
 def deterministic_chunk_id(

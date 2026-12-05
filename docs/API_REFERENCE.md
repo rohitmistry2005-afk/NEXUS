@@ -75,3 +75,13 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 - `POST /api/v1/search/audio` (`200`): Runs MiniLM semantic search scoped to `record_type="audio_transcript"` with KB isolation, `language`, `audio_asset_id`, and millisecond timestamp filters.
 - `POST /api/v1/search/audio` (`200`): Semantic search across indexed audio transcript segments with optional `knowledge_base_id`, `source_ids`, `audio_asset_id`, `language`, `start_ms_gte`, `end_ms_lte`, `temporal_filter_mode` (`"overlap"` | `"contained"`), `min_score`, and `top_k`.
 - `GET /api/v1/system/audio` (`200`): Reports PyAV availability, verified Whisper Tiny model status, audio safety limits, and SQLite asset/transcript/segment counts.
+
+## Phase 9 Video Intelligence Endpoints
+
+- `GET /api/v1/sources/{source_id}/video` (`200`): Returns active `VideoAsset` metadata, canonical timeline provenance, sampling policy, frame counts, and coverage telemetry.
+- `GET /api/v1/sources/{source_id}/video/frames` (`200`): Paginated list of sampled `VideoFrame` records for a video source.
+- `GET /api/v1/video/{video_asset_id}/frames` (`200`): Lists paginated sampled keyframes optionally filtered by `start_ms_gte` and `end_ms_lte`.
+- `GET /api/v1/video/{video_asset_id}/status` (`200`): Returns `VideoAsset` lifecycle status, linked `audio_status`, unique/retained frame counts, and OCR counts.
+- `POST /api/v1/search/video` (`200`): Unified KB-scoped search over `transcript` (`video_transcript`), `ocr` (`video_ocr`), and CLIP `frame` (`video_frame`) indices with `start_ms_gte`, `end_ms_lte`, `temporal_filter_mode` (`"overlap"` | `"contained"`), and separate/combined modality hits.
+- `POST /api/v1/search/video/image` (`200`, multipart `file`): CLIP image-to-frame similarity search across indexed `VIDEO_KEYFRAME` assets.
+- `GET /api/v1/system/video` (`200`): Reports PyAV availability, CLIP and Whisper verification readiness, external video authorization defaults, configured video caps, and active SQLite `VideoAsset` / `VideoFrame` diagnostics.

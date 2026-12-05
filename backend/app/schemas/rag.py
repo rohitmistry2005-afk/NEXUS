@@ -46,6 +46,10 @@ class CitationSummaryResponse(BaseModel):
     audio_transcript_id: UUID | None = None
     audio_start_ms: int | None = None
     audio_end_ms: int | None = None
+    video_asset_id: UUID | None = None
+    video_frame_id: UUID | None = None
+    video_timestamp_ms: int | None = None
+    video_end_ms: int | None = None
     display_range: str | None = None
     filename: str
     content_generation: int
@@ -98,6 +102,8 @@ class ChatRequest(BaseModel):
     allow_external_structured_generation: bool = False
     include_audio_evidence: bool = True
     allow_external_audio_transcript_generation: bool = False
+    include_video_evidence: bool = True
+    allow_external_video_generation: bool = False
     top_k: int = Field(default=5, ge=1, le=50)
 
 
@@ -119,9 +125,6 @@ class ChatResponse(BaseModel):
     external_visual_authorized: bool = False
     visual_evidence_count: int = 0
     external_image_payload_bytes: int = 0
-    external_audio_transcript_authorized: bool = False
-    audio_evidence_count: int = 0
-    external_audio_payload_bytes: int = 0
     external_structured_authorized: bool = False
     structured_evidence_count: int = 0
     external_structured_payload_bytes: int = 0
@@ -129,6 +132,11 @@ class ChatResponse(BaseModel):
     external_audio_transcript_authorized: bool = False
     audio_evidence_count: int = 0
     external_audio_payload_bytes: int = 0
+    external_video_authorized: bool = False
+    video_frame_evidence_count: int = 0
+    video_speech_evidence_count: int = 0
+    video_ocr_evidence_count: int = 0
+    external_video_payload_bytes: int = 0
     external_transmission_status: str = "NOT_AUTHORIZED"
     external_attempts_count: int = 0
     external_retries_count: int = 0
@@ -169,9 +177,17 @@ class GenerationRunResponse(BaseModel):
     external_visual_authorized: bool = False
     visual_evidence_count: int = 0
     external_image_payload_bytes: int = 0
+    external_structured_authorized: bool = False
+    structured_evidence_count: int = 0
+    external_structured_payload_bytes: int = 0
+    analytical_query_run_id: UUID | None = None
     external_audio_transcript_authorized: bool = False
     audio_evidence_count: int = 0
     external_audio_payload_bytes: int = 0
+    external_video_authorized: bool = False
+    video_frame_evidence_count: int = 0
+    video_speech_evidence_count: int = 0
+    video_ocr_evidence_count: int = 0
     transmission_status: str = "NOT_AUTHORIZED"
     provider_attempts_count: int = 0
     provider_retries_count: int = 0

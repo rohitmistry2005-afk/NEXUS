@@ -28,6 +28,8 @@ from backend.app.core.worker_manager import WorkerExecutionContext, WorkerManage
 from backend.app.database.models.chunk import Chunk, ChunkContentUnit
 from backend.app.database.models.content_unit import ContentUnit
 from backend.app.database.models.ingestion_job import IngestionJob
+from backend.app.database.models.video_asset import VideoAsset, VideoFrame
+from backend.app.database.repositories.audio_repository import AudioRepository
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
@@ -38,6 +40,7 @@ from backend.app.database.repositories.vector_repository import (
     SourceIndexStateRepository,
     VectorReferenceRepository,
 )
+from backend.app.database.repositories.video_repository import VideoRepository
 from backend.app.database.repositories.visual_repository import VisualAssetRepository
 from backend.app.database.session import DatabaseManager
 from backend.app.ingestion.chunking import TokenAwareChunker
@@ -67,6 +70,8 @@ from backend.app.structured.excel_processor import ExcelTableExtractor
 from backend.app.structured.table_normalizer import TableNormalizer
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 from backend.app.vector.reconciliation import VectorReconciliationService
+from backend.app.video.contracts import SUPPORTED_VIDEO_EXTENSIONS, VideoProcessingResult
+from backend.app.video.video_asset_manager import VideoAssetManager
 from backend.app.vision.contracts import ExtractedPdfImage, OcrOutput
 from backend.app.vision.image_preprocessor import ImagePreprocessor
 from backend.app.vision.image_validator import SUPPORTED_IMAGE_EXTENSIONS
@@ -315,6 +320,12 @@ class DocumentIngestionJobHandler:
                             "max_audio_duration_seconds": self._settings.max_audio_duration_seconds,
                             "max_audio_channels": self._settings.max_audio_channels,
                             "max_audio_sample_rate": self._settings.max_audio_sample_rate,
+                            "video_enabled": self._settings.video_enabled,
+                            "max_video_upload_mb": self._settings.max_video_upload_mb,
+                            "max_video_duration_seconds": self._settings.max_video_duration_seconds,
+                            "max_video_width": self._settings.max_video_width,
+                            "max_video_height": self._settings.max_video_height,
+                            "max_video_fps": self._settings.max_video_fps,
                         },
                     },
                     timeout_seconds=self.timeout_seconds(self._settings),
@@ -457,6 +468,153 @@ class DocumentIngestionJobHandler:
                         )
                     )
 
+            # Stage 2.8: Phase 9 local-first video pipeline (frames + OCR + optional speech)
+            prepared_video: tuple[str, dict[int, str], VideoProcessingResult] | None = None
+            if (
+                file_ext.lower() in SUPPORTED_VIDEO_EXTENSIONS
+                and self._settings.video_enabled
+            ):
+                cancel_ev = getattr(ctx.cancellation_token, "_event", None)
+                requested_lang = payload.get("language")
+                v_res = VideoAssetManager(self._settings).process_video(
+                    file_path=file_path,
+                    original_filename=source_filename,
+                    knowledge_base_id=kb_id,
+                    source_id=source_id,
+                    model_manager=self._model_manager,
+                    requested_language=requested_lang,
+                    cancel_event=cancel_ev,
+                )
+                v_asset_id = str(
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"nexus:video_asset:{source_id}:gen:{target_generation}",
+                    )
+                )
+                frame_id_by_idx = {
+                    fr.frame_index: str(
+                        uuid.uuid5(
+                            uuid.NAMESPACE_URL,
+                            f"nexus:video_frame:{v_asset_id}:{fr.frame_index}",
+                        )
+                    )
+                    for fr in v_res.frames
+                }
+                prepared_video = (v_asset_id, frame_id_by_idx, v_res)
+                extraction.warnings.extend(v_res.warnings)
+                if v_res.processing_completeness == "PARTIAL":
+                    extraction.extraction_completeness = "PARTIAL"
+                extraction.document_metadata["video_summary"] = {
+                    "video_asset_id": v_asset_id,
+                    "duration_ms": v_res.metadata.duration_ms,
+                    "retained_frame_count": v_res.retained_frame_count,
+                    "unique_frame_count": v_res.unique_frame_count,
+                    "ocr_evaluated_count": v_res.ocr_evaluated_count,
+                    "audio_status": v_res.audio_status,
+                }
+
+                frame_lookup = {fr.frame_index: fr for fr in v_res.frames}
+                for o in v_res.ocr_results:
+                    if o.is_empty or o.reused_from_frame_index is not None:
+                        continue
+                    fr = frame_lookup.get(o.frame_index)
+                    vf_id = frame_id_by_idx.get(o.frame_index)
+                    if fr is None or vf_id is None:
+                        continue
+                    seq_idx = len(extraction.units)
+                    extraction.units.append(
+                        ExtractedContentUnit(
+                            unit_type="video_ocr",
+                            sequence_index=seq_idx,
+                            raw_text=o.raw_text,
+                            normalized_text=normalize_text(o.text),
+                            page_number=o.frame_index + 1,
+                            metadata={
+                                "modality": "video_ocr",
+                                "video_asset_id": v_asset_id,
+                                "video_frame_id": vf_id,
+                                "video_timestamp_ms": o.timestamp_ms,
+                                "frame_index": o.frame_index,
+                                "visual_asset_id": fr.visual_asset_id,
+                            },
+                            extraction_status="COMPLETE",
+                            processor_version="tesseract-video-1.0",
+                        )
+                    )
+                    pending_ocr_records.append(
+                        {
+                            "visual_asset_id": fr.visual_asset_id,
+                            "unit_sequence_index": seq_idx,
+                            "page_number": o.frame_index + 1,
+                            "ocr_output": OcrOutput(
+                                extracted_text=o.text,
+                                mean_confidence=o.mean_confidence,
+                                low_confidence_warning=False,
+                                confidence_metadata={"frame_index": o.frame_index},
+                                word_boxes=o.bounding_boxes,
+                                processing_configuration={"source": "video_frame"},
+                                ocr_engine=self._settings.ocr_engine,
+                                ocr_version="video-frame",
+                                ocr_language=self._settings.ocr_language,
+                                processing_duration_ms=0.0,
+                                status="COMPLETED",
+                                warnings=list(o.warnings),
+                            ),
+                        }
+                    )
+
+                if v_res.transcription_output is not None and v_res.audio_metadata is not None:
+                    tr_out_v = v_res.transcription_output
+                    prepared_audio = (v_res.audio_metadata, tr_out_v)
+                    tr_id_v = str(
+                        uuid.uuid5(
+                            uuid.NAMESPACE_URL,
+                            f"nexus:audio_tr:{source_id}:gen:{target_generation}",
+                        )
+                    )
+                    a_asset_id_v = str(
+                        uuid.uuid5(
+                            uuid.NAMESPACE_URL,
+                            f"nexus:audio_asset:{source_id}:gen:{target_generation}",
+                        )
+                    )
+                    for seg in tr_out_v.segments:
+                        seg_id_v = str(
+                            uuid.uuid5(
+                                uuid.NAMESPACE_URL,
+                                f"nexus:audio_seg:{tr_id_v}:{seg.segment_index}",
+                            )
+                        )
+                        extraction.units.append(
+                            ExtractedContentUnit(
+                                unit_type="video_transcript_segment",
+                                sequence_index=len(extraction.units),
+                                raw_text=seg.original_text,
+                                normalized_text=seg.normalized_text,
+                                page_number=None,
+                                paragraph_index=seg.segment_index,
+                                metadata={
+                                    "modality": "video_transcript",
+                                    "audio_asset_id": a_asset_id_v,
+                                    "audio_transcript_id": tr_id_v,
+                                    "audio_segment_id": seg_id_v,
+                                    "audio_start_ms": seg.start_ms,
+                                    "audio_end_ms": seg.end_ms,
+                                    "video_asset_id": v_asset_id,
+                                    "video_timestamp_ms": seg.start_ms,
+                                    "segment_index": seg.segment_index,
+                                    "language": seg.language,
+                                    "model_id": tr_out_v.model_id,
+                                    "model_revision": tr_out_v.model_revision,
+                                    "timing_provenance": seg.timing_metadata.get(
+                                        "timing_provenance", "whisper_pts_derived"
+                                    ),
+                                },
+                                extraction_status="COMPLETE",
+                                processor_version="whisper-tiny-video-1.0",
+                            )
+                        )
+
             # Incremental storage reservation expansion based on actual extracted bytes
             actual_extracted_bytes = sum(
                 len(u.raw_text.encode("utf-8")) + len(u.normalized_text.encode("utf-8"))
@@ -506,6 +664,9 @@ class DocumentIngestionJobHandler:
                     audio_segment_id=u.metadata.get("audio_segment_id"),
                     audio_start_ms=u.metadata.get("audio_start_ms"),
                     audio_end_ms=u.metadata.get("audio_end_ms"),
+                    video_asset_id=u.metadata.get("video_asset_id"),
+                    video_frame_id=u.metadata.get("video_frame_id"),
+                    video_timestamp_ms=u.metadata.get("video_timestamp_ms"),
                     metadata_json=u.metadata,
                     extraction_status=u.extraction_status,
                     processor_version=u.processor_version,
@@ -529,6 +690,12 @@ class DocumentIngestionJobHandler:
                         stale_point_ids.append(ot.vector_point_id)
                 self._structured_repo.mark_stale_for_source(
                     session, source_id=source_id, below_generation=target_generation
+                )
+                AudioRepository().mark_stale_for_source(
+                    session, source_id=source_id, below_generation=target_generation
+                )
+                VideoRepository().mark_prior_generations_stale(
+                    session, source_id=source_id, keep_generation=target_generation
                 )
                 self._state_repo.mark_invalidated_for_source(session, source_id)
                 if stale_point_ids:
@@ -609,6 +776,21 @@ class DocumentIngestionJobHandler:
                         metadata=a_meta,
                         transcription=a_tr_out,
                     )
+
+                if prepared_video is not None:
+                    v_asset_id, frame_id_by_idx, v_res = prepared_video
+                    v_created = self._persist_video_bundle(
+                        session,
+                        kb_id=kb_id,
+                        source_id=source_id,
+                        video_asset_id=v_asset_id,
+                        frame_id_by_idx=frame_id_by_idx,
+                        source_rel_path=source_rel_path_for_asset or "",
+                        actual_hash=actual_hash,
+                        target_generation=target_generation,
+                        v_res=v_res,
+                    )
+                    created_visual_assets.extend(v_created)
 
                 seq_to_unit_id = self._content_repo.replace_for_source(
                     session, source_id=source_id, units=unit_models
@@ -691,6 +873,9 @@ class DocumentIngestionJobHandler:
                         audio_transcript_id=cr.metadata.get("audio_transcript_id"),
                         audio_start_ms=cr.metadata.get("audio_start_ms"),
                         audio_end_ms=cr.metadata.get("audio_end_ms"),
+                        video_asset_id=cr.metadata.get("video_asset_id"),
+                        video_frame_id=cr.metadata.get("video_frame_id"),
+                        video_timestamp_ms=cr.metadata.get("video_timestamp_ms"),
                         heading_path_json=cr.heading_path,
                         metadata_json=cr.metadata,
                     )
@@ -1313,3 +1498,194 @@ class DocumentIngestionJobHandler:
             status="COMPLETED",
         )
         return created_tables
+
+    def _persist_video_bundle(
+        self,
+        session: Any,
+        *,
+        kb_id: str,
+        source_id: str,
+        video_asset_id: str,
+        frame_id_by_idx: dict[int, str],
+        source_rel_path: str,
+        actual_hash: str,
+        target_generation: int,
+        v_res: VideoProcessingResult,
+    ) -> list[Any]:
+        """Persist VideoAsset, VideoFrames, bridged VisualAssets & occurrences, & coverage."""
+        tl_meta = v_res.metadata.timeline_metadata or {}
+        v_streams = tl_meta.get("streams") or {}
+        v_st = v_streams.get(str(v_res.metadata.video_stream_index)) or {}
+        v_asset = VideoAsset(
+            id=video_asset_id,
+            knowledge_base_id=kb_id,
+            source_id=source_id,
+            content_generation=target_generation,
+            original_storage_reference=source_rel_path,
+            original_file_hash=actual_hash,
+            container_format=v_res.metadata.container_format,
+            codec=v_res.metadata.codec,
+            duration_ms=v_res.metadata.duration_ms,
+            width=v_res.metadata.width,
+            height=v_res.metadata.height,
+            fps=v_res.metadata.fps,
+            rotation_degrees=v_res.metadata.rotation_degrees,
+            has_audio=v_res.metadata.has_audio,
+            audio_codec=v_res.metadata.audio_codec,
+            audio_sample_rate=v_res.metadata.audio_sample_rate,
+            audio_channels=v_res.metadata.audio_channels,
+            stream_start_ms=int(v_st.get("start_time_ms") or 0),
+            container_origin_ms=int(tl_meta.get("container_origin_ms") or 0),
+            timing_provenance=str(v_st.get("timing_provenance") or "pts_derived"),
+            media_type=v_res.metadata.media_type,
+            processing_status=(
+                "PARTIALLY_READY" if v_res.processing_completeness == "PARTIAL" else "READY"
+            ),
+            processing_completeness=v_res.processing_completeness,
+            decoded_frame_count=v_res.decoded_frame_count,
+            retained_frame_count=v_res.retained_frame_count,
+            unique_frame_count=v_res.unique_frame_count,
+            ocr_evaluated_count=v_res.ocr_evaluated_count,
+            corrupted_packet_count=v_res.corrupted_packet_count,
+            estimated_lost_ms=v_res.estimated_lost_ms,
+            frame_sampling_policy_json=v_res.frame_sampling_policy,
+            coverage_metadata_json={
+                "audio_status": v_res.audio_status,
+                "ocr_reused_count": v_res.ocr_reused_count,
+                "missing_ranges": v_res.missing_ranges,
+                "timeline_discontinuities": v_res.timeline_discontinuities,
+            },
+            warnings_json=list(v_res.warnings),
+            metadata_json={"timeline": tl_meta, "duration_source": v_res.metadata.duration_source},
+        )
+        session.add(v_asset)
+        session.flush()
+
+        visual_repo = VisualAssetRepository()
+        ocr_by_idx = {o.frame_index: o for o in v_res.ocr_results}
+        created_visuals: list[Any] = []
+        created_visual_ids: set[str] = set()
+
+        for fr in v_res.frames:
+            vf_id = frame_id_by_idx[fr.frame_index]
+            o_draft = ocr_by_idx.get(fr.frame_index)
+            ocr_preview = o_draft.text[:1500] if (o_draft and o_draft.text) else None
+            ocr_words = o_draft.word_count if o_draft else 0
+            ocr_status = (
+                ("EMPTY" if o_draft.is_empty else "COMPLETED")
+                if o_draft is not None
+                else "NOT_RUN"
+            )
+
+            vis_id = fr.visual_asset_id
+            if not fr.reused_visual_asset and vis_id and vis_id not in created_visual_ids:
+                created_visual_ids.add(vis_id)
+                vis_obj = visual_repo.create(
+                    session,
+                    id=vis_id,
+                    knowledge_base_id=kb_id,
+                    source_id=source_id,
+                    content_generation=target_generation,
+                    asset_type="VIDEO_KEYFRAME",
+                    original_storage_reference=source_rel_path,
+                    derivative_storage_reference=fr.derivative_storage_reference,
+                    derivative_sha256=fr.derivative_sha256,
+                    derivative_byte_size=fr.derivative_byte_size,
+                    thumbnail_storage_reference=fr.thumbnail_storage_reference,
+                    thumbnail_sha256=fr.thumbnail_sha256,
+                    thumbnail_byte_size=fr.thumbnail_byte_size,
+                    image_hash=fr.image_hash,
+                    perceptual_hash=fr.perceptual_hash,
+                    width=fr.width,
+                    height=fr.height,
+                    media_type=fr.media_type,
+                    page_number=fr.frame_index + 1,
+                    bounding_box_json=None,
+                    coordinate_space="IMAGE_PIXELS",
+                    extraction_method="PYAV_VIDEO_FRAME",
+                    processing_status="EXTRACTED",
+                    video_asset_id=video_asset_id,
+                    video_frame_id=vf_id,
+                    video_timestamp_ms=fr.timestamp_ms,
+                    metadata_json={
+                        "video_asset_id": video_asset_id,
+                        "video_frame_id": vf_id,
+                        "timestamp_ms": fr.timestamp_ms,
+                        "frame_index": fr.frame_index,
+                        "extraction_reason": fr.extraction_reason,
+                    },
+                )
+                created_visuals.append(vis_obj)
+
+            if vis_id and vis_id in created_visual_ids:
+                occ_id = str(
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"nexus:visual_occ:{vis_id}:vframe:{fr.frame_index}",
+                    )
+                )
+                visual_repo.create_occurrence(
+                    session,
+                    id=occ_id,
+                    visual_asset_id=vis_id,
+                    knowledge_base_id=kb_id,
+                    source_id=source_id,
+                    content_generation=target_generation,
+                    page_number=fr.frame_index + 1,
+                    occurrence_index=fr.frame_index,
+                    bounding_box_json=[0.0, 0.0, float(fr.width), float(fr.height)],
+                    coordinate_space="IMAGE_PIXELS",
+                    nearby_text=ocr_preview[:240] if ocr_preview else None,
+                    extraction_method="PYAV_VIDEO_FRAME",
+                )
+
+            vf_obj = VideoFrame(
+                id=vf_id,
+                video_asset_id=video_asset_id,
+                knowledge_base_id=kb_id,
+                source_id=source_id,
+                content_generation=target_generation,
+                frame_index=fr.frame_index,
+                timestamp_ms=fr.timestamp_ms,
+                duration_hint_ms=fr.duration_hint_ms,
+                timing_provenance=fr.timing_provenance,
+                extraction_reason=fr.extraction_reason,
+                scene_score=fr.scene_score,
+                visual_asset_id=vis_id if (vis_id in created_visual_ids) else None,
+                is_duplicate=fr.reused_visual_asset,
+                duplicate_of_frame_index=fr.is_duplicate_of_frame_index,
+                duplicate_hamming=fr.duplicate_similarity_hamming,
+                width=fr.width,
+                height=fr.height,
+                image_hash=fr.image_hash,
+                perceptual_hash=fr.perceptual_hash,
+                derivative_storage_reference=fr.derivative_storage_reference,
+                derivative_sha256=fr.derivative_sha256,
+                derivative_byte_size=fr.derivative_byte_size,
+                thumbnail_storage_reference=fr.thumbnail_storage_reference,
+                thumbnail_sha256=fr.thumbnail_sha256,
+                thumbnail_byte_size=fr.thumbnail_byte_size,
+                ocr_text_preview=ocr_preview,
+                ocr_word_count=ocr_words,
+                ocr_status=ocr_status,
+                processing_status="READY",
+                metadata_json={"scene_score": fr.scene_score},
+            )
+            session.add(vf_obj)
+
+        session.flush()
+        self._lifecycle.record_event(
+            session,
+            source_id=source_id,
+            knowledge_base_id=kb_id,
+            content_generation=target_generation,
+            event_type=LifecycleEventType.VIDEO_PROCESSING_COMPLETED,
+            payload={
+                "video_asset_id": video_asset_id,
+                "retained_frame_count": v_res.retained_frame_count,
+                "unique_frame_count": v_res.unique_frame_count,
+                "audio_status": v_res.audio_status,
+            },
+            status="COMPLETED",
+        )
+        return created_visuals

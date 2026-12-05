@@ -13,6 +13,9 @@ from backend.app.providers.contracts import (
     PromptAudioEvidence,
     PromptEvidence,
     PromptStructuredEvidence,
+    PromptVideoFrameEvidence,
+    PromptVideoOcrEvidence,
+    PromptVideoSpeechEvidence,
     PromptVisualEvidence,
 )
 from backend.app.vision.image_preprocessor import ImagePreprocessor
@@ -46,6 +49,14 @@ class BuiltContext:
     audio_evidences: list[PromptAudioEvidence] = field(default_factory=list)
     audio_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
     audio_payload_bytes: int = 0
+    video_frame_evidences: list[PromptVideoFrameEvidence] = field(default_factory=list)
+    video_frame_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
+    video_frame_payload_bytes: int = 0
+    video_speech_evidences: list[PromptVideoSpeechEvidence] = field(default_factory=list)
+    video_speech_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
+    video_ocr_evidences: list[PromptVideoOcrEvidence] = field(default_factory=list)
+    video_ocr_evidence_map: dict[str, dict[str, Any]] = field(default_factory=dict)
+    video_text_payload_bytes: int = 0
 
     @property
     def combined_evidence_map(self) -> dict[str, dict[str, Any]]:
@@ -72,6 +83,26 @@ class BuiltContext:
             annotated = dict(aitem)
             annotated["modality"] = "audio_transcript"
             merged[aid] = annotated
+        for fid, fitem in self.video_frame_evidence_map.items():
+            annotated = dict(fitem)
+            annotated.setdefault(
+                "text",
+                fitem.get("ocr_text_preview")
+                or (
+                    f"Video frame #{fitem.get('frame_index', 0)} at "
+                    f"{fitem.get('display_timestamp')}"
+                ),
+            )
+            annotated["modality"] = "video_frame"
+            merged[fid] = annotated
+        for sid, sitem in self.video_speech_evidence_map.items():
+            annotated = dict(sitem)
+            annotated["modality"] = "video_transcript"
+            merged[sid] = annotated
+        for oid, oitem in self.video_ocr_evidence_map.items():
+            annotated = dict(oitem)
+            annotated["modality"] = "video_ocr"
+            merged[oid] = annotated
         return merged
 
 
@@ -96,6 +127,9 @@ class ContextBuilder:
         selected_visual_candidates: list[dict[str, Any]] | None = None,
         selected_structured_candidates: list[dict[str, Any]] | None = None,
         selected_audio_candidates: list[dict[str, Any]] | None = None,
+        selected_video_frame_candidates: list[dict[str, Any]] | None = None,
+        selected_video_speech_candidates: list[dict[str, Any]] | None = None,
+        selected_video_ocr_candidates: list[dict[str, Any]] | None = None,
     ) -> BuiltContext:
         budget = self._settings.generation_max_input_tokens
         max_chars = self._settings.rag_max_context_chars
@@ -378,17 +412,232 @@ class ContextBuilder:
             prompt_audio_evidences.append(pae)
             audio_evidence_map[aid] = aitem
 
+        # Phase 9: Video Keyframes (F#), Video Speech (S#), and Video Frame OCR (O#)
+        vf_cands = list(selected_video_frame_candidates or [])
+        prompt_vframe_evidences: list[PromptVideoFrameEvidence] = []
+        vframe_evidence_map: dict[str, dict[str, Any]] = {}
+        vframe_payload_bytes = 0
+        hard_cap = int(self._settings.multimodal_hard_max_visual_evidence)
+        max_vf_items = min(
+            int(self._settings.video_rag_max_frame_evidence),
+            max(0, hard_cap - len(prompt_visual_evidences)),
+        )
+        next_f_idx = 1
+        for fitem in vf_cands[:max_vf_items]:
+            deriv_rel = str(fitem.get("derivative_storage_reference") or "")
+            try:
+                deriv_path = preprocessor.verify_managed_derivative(
+                    deriv_rel,
+                    expected_sha256=fitem.get("derivative_sha256"),
+                    expected_byte_size=fitem.get("derivative_byte_size"),
+                )
+            except ImageValidationError as exc:
+                warnings.append(
+                    f"Excluded video frame '{fitem.get('source_filename')}' ({exc.message})."
+                )
+                continue
+            deriv_size = deriv_path.stat().st_size
+            if deriv_size > max_per_image_bytes or (
+                visual_payload_bytes + vframe_payload_bytes + deriv_size > max_payload_bytes
+            ):
+                warnings.append(
+                    f"Excluded video frame '{fitem.get('source_filename')}' ({deriv_size} bytes) "
+                    "to stay within combined visual payload byte limit."
+                )
+                continue
+            raw_w = max(1, int(fitem.get("width") or 512))
+            raw_h = max(1, int(fitem.get("height") or 512))
+            max_side = self._settings.visual_derivative_max_side
+            scale = min(1.0, max_side / float(max(raw_w, raw_h)))
+            dw = max(1, int(round(raw_w * scale)))
+            dh = max(1, int(round(raw_h * scale)))
+            tiles = max(1, math.ceil(dw / 512.0)) * max(1, math.ceil(dh / 512.0))
+            ocr_prev = (fitem.get("ocr_text_preview") or "").strip()
+            f_tokens = (
+                _VISUAL_BASE_TOKENS
+                + (tiles * _VISUAL_TILE_TOKENS)
+                + _EVIDENCE_METADATA_TOKENS
+                + self._approx_tokens(ocr_prev)
+            )
+            if used_tokens + f_tokens > budget:
+                warnings.append(
+                    f"Skipped video frame '{fitem.get('source_filename')}' due to token budget."
+                )
+                continue
+            fid = f"F{next_f_idx}"
+            next_f_idx += 1
+            used_tokens += f_tokens
+            vframe_payload_bytes += deriv_size
+            ts_ms = int(fitem.get("timestamp_ms") or fitem.get("video_timestamp_ms") or 0)
+            pvfe = PromptVideoFrameEvidence(
+                evidence_id=fid,
+                video_asset_id=str(fitem["video_asset_id"]),
+                video_frame_id=str(fitem["video_frame_id"]),
+                visual_asset_id=fitem.get("visual_asset_id"),
+                source_id=str(fitem["source_id"]),
+                source_filename=str(fitem["source_filename"]),
+                frame_index=int(fitem.get("frame_index") or 0),
+                timestamp_ms=ts_ms,
+                display_timestamp=str(fitem.get("display_timestamp") or "00:00"),
+                media_type="image/png",
+                width=raw_w,
+                height=raw_h,
+                content_generation=int(fitem["content_generation"]),
+                visual_index_generation=int(
+                    fitem.get("visual_index_generation", fitem["content_generation"])
+                ),
+                image_hash=str(fitem.get("image_hash") or ""),
+                score=float(fitem.get("score") or 0.0),
+                derivative_storage_reference=deriv_rel,
+                extraction_reason=str(fitem.get("extraction_reason") or "interval"),
+                ocr_text_preview=ocr_prev[:400] if ocr_prev else None,
+                timing_provenance=fitem.get("timing_provenance"),
+                model_revision=str(fitem.get("model_revision") or ""),
+            )
+            prompt_vframe_evidences.append(pvfe)
+            vframe_evidence_map[fid] = fitem
+
+        vs_cands = list(selected_video_speech_candidates or [])
+        prompt_vspeech_evidences: list[PromptVideoSpeechEvidence] = []
+        vspeech_evidence_map: dict[str, dict[str, Any]] = {}
+        video_text_payload_bytes = 0
+        max_vs_items = int(self._settings.video_rag_max_speech_evidence)
+        max_vtext_bytes = int(self._settings.video_external_max_payload_bytes)
+        next_s_idx = 1
+        for sitem in vs_cands[:max_vs_items]:
+            stext = str(sitem.get("text") or "").strip()
+            if not stext:
+                continue
+            spayload = json.dumps(
+                {
+                    "source_filename": sitem.get("source_filename"),
+                    "display_range": sitem.get("display_range"),
+                    "start_ms": sitem.get("start_ms"),
+                    "end_ms": sitem.get("end_ms"),
+                    "language": sitem.get("language"),
+                    "text": stext,
+                },
+                ensure_ascii=False,
+            )
+            s_bytes = len(spayload.encode("utf-8"))
+            s_tokens = self._approx_tokens(stext) + _EVIDENCE_METADATA_TOKENS
+            if (used_tokens + s_tokens > budget) or (used_chars + len(stext) > max_chars):
+                warnings.append("Skipped video speech excerpt to respect token/char budget.")
+                continue
+            if video_text_payload_bytes + s_bytes > max_vtext_bytes:
+                warnings.append("Excluded video speech excerpt to respect video text byte limit.")
+                continue
+            sid = f"S{next_s_idx}"
+            next_s_idx += 1
+            used_tokens += s_tokens
+            used_chars += len(stext)
+            video_text_payload_bytes += s_bytes
+            pvse = PromptVideoSpeechEvidence(
+                evidence_id=sid,
+                video_asset_id=str(sitem["video_asset_id"]),
+                audio_asset_id=str(sitem["audio_asset_id"]),
+                transcript_id=str(sitem["audio_transcript_id"]),
+                source_id=str(sitem["source_id"]),
+                chunk_id=sitem.get("chunk_id"),
+                source_filename=str(sitem["source_filename"]),
+                content_generation=int(sitem["content_generation"]),
+                index_generation=int(
+                    sitem.get("active_index_generation", sitem["content_generation"])
+                ),
+                content_hash=str(sitem.get("chunk_content_hash") or ""),
+                start_ms=int(sitem.get("start_ms") or 0),
+                end_ms=int(sitem.get("end_ms") or 0),
+                display_range=str(sitem.get("display_range") or "00:00\u201300:00"),
+                text=stext,
+                score=float(sitem.get("score") or 0.0),
+                segment_ids=list(sitem.get("audio_segment_ids") or []),
+                language=sitem.get("language"),
+                model_id=sitem.get("model_id"),
+                model_revision=sitem.get("model_revision"),
+                timing_provenance=sitem.get("timing_provenance"),
+                processing_completeness=str(sitem.get("processing_completeness") or "COMPLETE"),
+            )
+            prompt_vspeech_evidences.append(pvse)
+            vspeech_evidence_map[sid] = sitem
+
+        vo_cands = list(selected_video_ocr_candidates or [])
+        prompt_vocr_evidences: list[PromptVideoOcrEvidence] = []
+        vocr_evidence_map: dict[str, dict[str, Any]] = {}
+        max_vo_items = int(self._settings.video_rag_max_ocr_evidence)
+        next_o_idx = 1
+        for oitem in vo_cands[:max_vo_items]:
+            otext = str(oitem.get("text") or "").strip()
+            if not otext:
+                continue
+            opayload = json.dumps(
+                {
+                    "source_filename": oitem.get("source_filename"),
+                    "display_timestamp": oitem.get("display_timestamp"),
+                    "frame_index": oitem.get("frame_index"),
+                    "text": otext,
+                },
+                ensure_ascii=False,
+            )
+            o_bytes = len(opayload.encode("utf-8"))
+            o_tokens = self._approx_tokens(otext) + _EVIDENCE_METADATA_TOKENS
+            if (used_tokens + o_tokens > budget) or (used_chars + len(otext) > max_chars):
+                warnings.append("Skipped video OCR excerpt to respect token/char budget.")
+                continue
+            if video_text_payload_bytes + o_bytes > max_vtext_bytes:
+                warnings.append("Excluded video OCR excerpt to respect video text byte limit.")
+                continue
+            oid = f"O{next_o_idx}"
+            next_o_idx += 1
+            used_tokens += o_tokens
+            used_chars += len(otext)
+            video_text_payload_bytes += o_bytes
+            ts_ms = int(oitem.get("timestamp_ms") or oitem.get("video_timestamp_ms") or 0)
+            pvoe = PromptVideoOcrEvidence(
+                evidence_id=oid,
+                video_asset_id=str(oitem["video_asset_id"]),
+                video_frame_id=str(oitem["video_frame_id"]),
+                frame_index=int(oitem.get("frame_index") or 0),
+                source_id=str(oitem["source_id"]),
+                chunk_id=oitem.get("chunk_id"),
+                source_filename=str(oitem["source_filename"]),
+                content_generation=int(oitem["content_generation"]),
+                index_generation=int(
+                    oitem.get("active_index_generation", oitem["content_generation"])
+                ),
+                content_hash=str(oitem.get("chunk_content_hash") or oitem["video_frame_id"]),
+                timestamp_ms=ts_ms,
+                display_timestamp=str(oitem.get("display_timestamp") or "00:00"),
+                text=otext,
+                score=float(oitem.get("score") or 0.0),
+                visual_asset_id=oitem.get("visual_asset_id"),
+                timing_provenance=oitem.get("timing_provenance"),
+                processing_completeness=str(oitem.get("processing_completeness") or "COMPLETE"),
+            )
+            prompt_vocr_evidences.append(pvoe)
+            vocr_evidence_map[oid] = oitem
+
         token_method = (
             _MULTIMODAL_TOKEN_ESTIMATION_METHOD
-            if prompt_visual_evidences
+            if (prompt_visual_evidences or prompt_vframe_evidences)
             else _TOKEN_ESTIMATION_METHOD
         )
 
-        if (selected_candidates or visual_cands or struct_cands or audio_cands) and not (
+        if (
+            selected_candidates
+            or visual_cands
+            or struct_cands
+            or audio_cands
+            or vf_cands
+            or vs_cands
+            or vo_cands
+        ) and not (
             prompt_evidences
             or prompt_visual_evidences
             or prompt_struct_evidences
             or prompt_audio_evidences
+            or prompt_vframe_evidences
+            or prompt_vspeech_evidences
+            or prompt_vocr_evidences
         ):
             raise ContextBudgetExceededError(
                 "All retrieved evidence passages exceed the configured input context budget.",
@@ -435,4 +684,12 @@ class ContextBuilder:
             audio_evidences=prompt_audio_evidences,
             audio_evidence_map=audio_evidence_map,
             audio_payload_bytes=audio_payload_bytes,
+            video_frame_evidences=prompt_vframe_evidences,
+            video_frame_evidence_map=vframe_evidence_map,
+            video_frame_payload_bytes=vframe_payload_bytes,
+            video_speech_evidences=prompt_vspeech_evidences,
+            video_speech_evidence_map=vspeech_evidence_map,
+            video_ocr_evidences=prompt_vocr_evidences,
+            video_ocr_evidence_map=vocr_evidence_map,
+            video_text_payload_bytes=video_text_payload_bytes,
         )

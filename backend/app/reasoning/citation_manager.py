@@ -11,7 +11,7 @@ from backend.app.core.config import Settings
 from backend.app.core.exceptions import CitationValidationError
 from backend.app.providers.contracts import StructuredGenerationPayload
 
-_INLINE_EID_RE = re.compile(r"\[?([EVTA]\d+)\]?")
+_INLINE_EID_RE = re.compile(r"\[?([EVTAFSO]\d+)\]?")
 
 
 class CitationManager:
@@ -41,8 +41,8 @@ class CitationManager:
                     seen.add(eid)
                     cited.append(eid)
 
-        # Also inspect inline [E#] / [V#] / [T#] / [A#] tags in answer text
-        for match in re.finditer(r"\[([EVTA]\d+)\]", payload.answer):
+        # Also inspect inline [E#] / [V#] / [T#] / [A#] / [F#] / [S#] / [O#] tags
+        for match in re.finditer(r"\[([EVTAFSO]\d+)\]", payload.answer):
             eid = match.group(1).upper()
             if eid not in evidence_map:
                 invalid.append(eid)
@@ -139,6 +139,187 @@ class CitationManager:
                         "structured_query_run_id": ev.get("query_run_id"),
                         "cell_references_json": cell_refs,
                         "extraction_method": ev.get("extraction_method"),
+                        "coordinate_space": None,
+                        "model_revision": ev.get("model_revision"),
+                    }
+                )
+                continue
+
+            is_video_frame = eid.startswith("F") or ev.get("modality") == "video_frame"
+            if is_video_frame:
+                va_id = str(ev["video_asset_id"])
+                vf_id = str(ev["video_frame_id"])
+                dedup_key = ("video_frame", str(ev["source_id"]), vf_id)
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+                ts_ms = int(ev.get("timestamp_ms") or ev.get("video_timestamp_ms") or 0)
+                e_ms = int(ev.get("end_ms") or ts_ms)
+                disp = str(ev.get("display_timestamp") or format_timestamp_range(ts_ms, ts_ms))
+                ocr_prev = str(ev.get("ocr_text_preview") or "").strip()
+                excerpt = (
+                    ocr_prev[:max_excerpt]
+                    if ocr_prev
+                    else f"Sampled video frame #{ev.get('frame_index', 0)} at {disp}"
+                )
+                location = {
+                    "video_asset_id": va_id,
+                    "video_frame_id": vf_id,
+                    "frame_index": ev.get("frame_index"),
+                    "timestamp_ms": ts_ms,
+                    "display_timestamp": disp,
+                    "display_range": ev.get("display_range") or disp,
+                    "extraction_reason": ev.get("extraction_reason"),
+                    "derivative_storage_reference": ev.get("derivative_storage_reference"),
+                    "thumbnail_storage_reference": ev.get("thumbnail_storage_reference"),
+                    "timing_provenance": ev.get("timing_provenance"),
+                }
+                rows.append(
+                    {
+                        "message_id": message_id,
+                        "conversation_id": conversation_id,
+                        "knowledge_base_id": knowledge_base_id,
+                        "source_id": str(ev["source_id"]),
+                        "chunk_id": None,
+                        "evidence_identifier": eid,
+                        "content_generation": int(ev["content_generation"]),
+                        "index_generation": int(
+                            ev.get("visual_index_generation", ev["content_generation"])
+                        ),
+                        "content_hash": str(ev.get("image_hash") or vf_id),
+                        "source_filename": str(ev["source_filename"]),
+                        "source_location_json": location,
+                        "content_unit_references_json": [],
+                        "supporting_excerpt": excerpt,
+                        "similarity_score": float(ev.get("score", 0.0)),
+                        "availability_status": "AVAILABLE",
+                        "modality": "video_frame",
+                        "visual_asset_id": ev.get("visual_asset_id"),
+                        "video_asset_id": va_id,
+                        "video_frame_id": vf_id,
+                        "video_timestamp_ms": ts_ms,
+                        "video_end_ms": e_ms,
+                        "extraction_method": "PYAV_VIDEO_FRAME",
+                        "coordinate_space": "IMAGE_PIXELS",
+                        "model_revision": ev.get("model_revision"),
+                    }
+                )
+                continue
+
+            is_video_speech = eid.startswith("S") or ev.get("modality") == "video_transcript"
+            if is_video_speech:
+                va_id = str(ev["video_asset_id"])
+                aa_id = str(ev["audio_asset_id"])
+                chunk_or_seg = str(ev.get("chunk_id") or ev.get("audio_transcript_id") or "")
+                dedup_key = ("video_transcript", str(ev["source_id"]), f"{va_id}:{chunk_or_seg}")
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+                raw_text = str(ev.get("text") or "").strip()
+                excerpt = raw_text[:max_excerpt] if len(raw_text) > max_excerpt else raw_text
+                s_ms = int(ev.get("start_ms") or ev.get("audio_start_ms") or 0)
+                e_ms = int(ev.get("end_ms") or ev.get("audio_end_ms") or s_ms)
+                disp = str(ev.get("display_range") or format_timestamp_range(s_ms, e_ms))
+                seg_ids = list(ev.get("audio_segment_ids") or [])
+                location = {
+                    "video_asset_id": va_id,
+                    "audio_asset_id": aa_id,
+                    "audio_transcript_id": ev.get("audio_transcript_id"),
+                    "start_ms": s_ms,
+                    "end_ms": e_ms,
+                    "display_range": disp,
+                    "language": ev.get("language"),
+                    "timing_provenance": ev.get("timing_provenance"),
+                }
+                rows.append(
+                    {
+                        "message_id": message_id,
+                        "conversation_id": conversation_id,
+                        "knowledge_base_id": knowledge_base_id,
+                        "source_id": str(ev["source_id"]),
+                        "chunk_id": ev.get("chunk_id"),
+                        "evidence_identifier": eid,
+                        "content_generation": int(ev["content_generation"]),
+                        "index_generation": int(
+                            ev.get("active_index_generation", ev["content_generation"])
+                        ),
+                        "content_hash": str(
+                            ev.get("chunk_content_hash") or ev.get("audio_transcript_id") or ""
+                        ),
+                        "source_filename": str(ev["source_filename"]),
+                        "source_location_json": location,
+                        "content_unit_references_json": list(
+                            ev.get("contributing_content_unit_ids") or []
+                        ),
+                        "supporting_excerpt": excerpt,
+                        "similarity_score": float(ev.get("score", 0.0)),
+                        "availability_status": "AVAILABLE",
+                        "modality": "video_transcript",
+                        "audio_asset_id": aa_id,
+                        "audio_transcript_id": ev.get("audio_transcript_id"),
+                        "audio_start_ms": s_ms,
+                        "audio_end_ms": e_ms,
+                        "audio_segment_ids_json": seg_ids,
+                        "video_asset_id": va_id,
+                        "video_timestamp_ms": s_ms,
+                        "video_end_ms": e_ms,
+                        "extraction_method": "WHISPER_VIDEO_ASR",
+                        "coordinate_space": None,
+                        "model_revision": ev.get("model_revision"),
+                    }
+                )
+                continue
+
+            is_video_ocr = eid.startswith("O") or ev.get("modality") == "video_ocr"
+            if is_video_ocr:
+                va_id = str(ev["video_asset_id"])
+                vf_id = str(ev["video_frame_id"])
+                dedup_key = ("video_ocr", str(ev["source_id"]), f"{vf_id}:{ev.get('chunk_id')}")
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
+                raw_text = str(ev.get("text") or "").strip()
+                excerpt = raw_text[:max_excerpt] if len(raw_text) > max_excerpt else raw_text
+                ts_ms = int(ev.get("timestamp_ms") or ev.get("video_timestamp_ms") or 0)
+                e_ms = int(ev.get("end_ms") or ts_ms)
+                disp = str(ev.get("display_timestamp") or format_timestamp_range(ts_ms, ts_ms))
+                location = {
+                    "video_asset_id": va_id,
+                    "video_frame_id": vf_id,
+                    "frame_index": ev.get("frame_index"),
+                    "timestamp_ms": ts_ms,
+                    "display_timestamp": disp,
+                    "display_range": ev.get("display_range") or disp,
+                    "timing_provenance": ev.get("timing_provenance"),
+                }
+                rows.append(
+                    {
+                        "message_id": message_id,
+                        "conversation_id": conversation_id,
+                        "knowledge_base_id": knowledge_base_id,
+                        "source_id": str(ev["source_id"]),
+                        "chunk_id": ev.get("chunk_id"),
+                        "evidence_identifier": eid,
+                        "content_generation": int(ev["content_generation"]),
+                        "index_generation": int(
+                            ev.get("active_index_generation", ev["content_generation"])
+                        ),
+                        "content_hash": str(ev.get("chunk_content_hash") or vf_id),
+                        "source_filename": str(ev["source_filename"]),
+                        "source_location_json": location,
+                        "content_unit_references_json": list(
+                            ev.get("contributing_content_unit_ids") or []
+                        ),
+                        "supporting_excerpt": excerpt,
+                        "similarity_score": float(ev.get("score", 0.0)),
+                        "availability_status": "AVAILABLE",
+                        "modality": "video_ocr",
+                        "visual_asset_id": ev.get("visual_asset_id"),
+                        "video_asset_id": va_id,
+                        "video_frame_id": vf_id,
+                        "video_timestamp_ms": ts_ms,
+                        "video_end_ms": e_ms,
+                        "extraction_method": "TESSERACT_VIDEO_OCR",
                         "coordinate_space": None,
                         "model_revision": ev.get("model_revision"),
                     }

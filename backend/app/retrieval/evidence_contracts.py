@@ -40,6 +40,9 @@ class RetrievedEvidence:
     audio_transcript_id: str | None = None
     audio_start_ms: int | None = None
     audio_end_ms: int | None = None
+    video_asset_id: str | None = None
+    video_frame_id: str | None = None
+    video_timestamp_ms: int | None = None
     extraction_completeness: str = "COMPLETE"
     ocr_required: bool = False
     processing_warnings: list[str] = field(default_factory=list)
@@ -74,6 +77,9 @@ class RetrievedEvidence:
             "audio_transcript_id": self.audio_transcript_id,
             "audio_start_ms": self.audio_start_ms,
             "audio_end_ms": self.audio_end_ms,
+            "video_asset_id": self.video_asset_id,
+            "video_frame_id": self.video_frame_id,
+            "video_timestamp_ms": self.video_timestamp_ms,
             "normalized_start_offset": self.normalized_start_offset,
             "normalized_end_offset": self.normalized_end_offset,
             "extraction_completeness": self.extraction_completeness,

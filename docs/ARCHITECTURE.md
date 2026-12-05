@@ -1,20 +1,20 @@
-# NEXUS Architecture (Phases 0–7)
+# NEXUS Architecture (Phases 0–9)
 
 ## Overview
 
-NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastAPI, synchronous SQLAlchemy 2.x + SQLite (WAL mode + enforced foreign keys), Alembic migrations (`0009_structured_intelligence_schema`), and centralized hardware, storage, and privacy protection.
+NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastAPI, synchronous SQLAlchemy 2.x + SQLite (WAL mode + enforced foreign keys), Alembic migrations (`0013_video_intelligence_schema`), and centralized hardware, storage, and privacy protection.
 
 ```mermaid
 flowchart TD
     Client["Localhost Client (127.0.0.1:8000)"] --> Bounded["BoundedUploadMiddleware (ASGI max body guard)"]
     Bounded --> API["FastAPI REST API (/api/v1)"]
-    API --> Services["Services (Knowledge, Source, Ingestion, OCR, Visual, Content, Index, Search, Conversation, Generation, Job, System)"]
+    API --> Services["Services (Knowledge, Source, Ingestion, OCR, Visual, Video, Content, Index, Search, Conversation, Generation, Job, System)"]
     Services --> Worker["WorkerManager + PersistentJobQueue (SQLite)"]
-    Worker --> DocHandler["DocumentIngestionJobHandler & DocumentOcrJobHandler (PDF, DOCX, TXT, MD, CSV/TSV/XLSX, PNG/JPG/WebP + OCR)"]
-    Services --> Encoders["TextEncoder (MiniLM 384-d) & ClipEncoder (CLIP ViT-B/32 512-d)"]
+    Worker --> DocHandler["DocumentIngestionJobHandler & DocumentOcrJobHandler (PDF, DOCX, TXT, MD, CSV/TSV/XLSX, PNG/JPG/WebP + OCR, MP4/MOV/MKV/WebM)"]
+    Services --> Encoders["TextEncoder (MiniLM 384-d), ClipEncoder (CLIP ViT-B/32 512-d), Whisper (Tiny CPU)"]
     Encoders --> ModelMgr["ModelManager (Ref-counted Active Inference, Idle Heavy Switching, max_active_models=1)"]
     Services --> Qdrant["QdrantLocalVectorStore (nexus_text_v1 384-d & nexus_visual_v1 512-d)"]
-    DB[("SQLite WAL (25 tables)")] <--> Search["SearchService (Semantic, Visual, Multimodal, TableSearch)"]
+    DB[("SQLite WAL (30 tables)")] <--> Search["SearchService (Semantic, Visual, Multimodal, TableSearch, AudioSearch, VideoSearch)"]
     Qdrant <--> Search
     Services --> RAG["RAGEngine (QueryProcessor -> PrivacyGate -> AnalyticsEngine -> ContextBuilder -> GroundingValidator)"]
     Search --> RAG
@@ -32,4 +32,5 @@ flowchart TD
 4. **Phase 5–5.1 (Core RAG & Hardening)**: See [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md), [GENERATION_PROVIDER_POLICY.md](GENERATION_PROVIDER_POLICY.md), [PRIVACY_POLICY.md](PRIVACY_POLICY.md), and [PHASE_5_1_RAG_HARDENING_REPORT.md](PHASE_5_1_RAG_HARDENING_REPORT.md).
 5. **Phase 6–6.1 (OCR & Visual Intelligence)**: See [OCR_ARCHITECTURE.md](OCR_ARCHITECTURE.md), [VISUAL_RETRIEVAL_ARCHITECTURE.md](VISUAL_RETRIEVAL_ARCHITECTURE.md), [MULTIMODAL_RAG_ARCHITECTURE.md](MULTIMODAL_RAG_ARCHITECTURE.md), [PHASE_6_COMPLETION_REPORT.md](PHASE_6_COMPLETION_REPORT.md), and [PHASE_6_1_VISUAL_HARDENING_REPORT.md](PHASE_6_1_VISUAL_HARDENING_REPORT.md).
 6. **Phase 7 (Structured Data & Table Intelligence)**: See [STRUCTURED_DATA_ARCHITECTURE.md](STRUCTURED_DATA_ARCHITECTURE.md), [NUMERICAL_REASONING_POLICY.md](NUMERICAL_REASONING_POLICY.md), and [PHASE_7_STRUCTURED_INTELLIGENCE_REPORT.md](PHASE_7_STRUCTURED_INTELLIGENCE_REPORT.md) for safe CSV/TSV/XLSX/PDF/DOCX table extraction, `Decimal` & ID preservation, MiniLM table indexing, validated Pydantic `StructuredQueryPlan` analytics, numerical verification, and `[T#]`/`C#` citation provenance.
-7. **Phase 8 (Audio Intelligence Engine)**: See [AUDIO_PROCESSING_ARCHITECTURE.md](AUDIO_PROCESSING_ARCHITECTURE.md), [SPEECH_RECOGNITION_POLICY.md](SPEECH_RECOGNITION_POLICY.md), [AUDIO_RETRIEVAL_ARCHITECTURE.md](AUDIO_RETRIEVAL_ARCHITECTURE.md), [AUDIO_RAG_ARCHITECTURE.md](AUDIO_RAG_ARCHITECTURE.md), [AUDIO_PRIVACY_POLICY.md](AUDIO_PRIVACY_POLICY.md), and [PHASE_8_AUDIO_INTELLIGENCE_REPORT.md](PHASE_8_AUDIO_INTELLIGENCE_REPORT.md) for PyAV bounded decoding, CPU Whisper Tiny transcription, timestamp-indexed transcript search, and `[A#]` privacy-gated RAG.
+7. **Phase 8–8.1 (Audio Intelligence Engine)**: See [AUDIO_PROCESSING_ARCHITECTURE.md](AUDIO_PROCESSING_ARCHITECTURE.md), [SPEECH_RECOGNITION_POLICY.md](SPEECH_RECOGNITION_POLICY.md), [AUDIO_RETRIEVAL_ARCHITECTURE.md](AUDIO_RETRIEVAL_ARCHITECTURE.md), [AUDIO_RAG_ARCHITECTURE.md](AUDIO_RAG_ARCHITECTURE.md), [AUDIO_PRIVACY_POLICY.md](AUDIO_PRIVACY_POLICY.md), [PHASE_8_AUDIO_INTELLIGENCE_REPORT.md](PHASE_8_AUDIO_INTELLIGENCE_REPORT.md), and [PHASE_8_1_AUDIO_HARDENING_REPORT.md](PHASE_8_1_AUDIO_HARDENING_REPORT.md) for PyAV bounded decoding, CPU Whisper Tiny transcription, canonical media timeline hardening, timestamp-indexed transcript search, and `[A#]` privacy-gated RAG.
+8. **Phase 9 (Video Intelligence Engine)**: See [VIDEO_PROCESSING_ARCHITECTURE.md](VIDEO_PROCESSING_ARCHITECTURE.md), [VIDEO_RETRIEVAL_ARCHITECTURE.md](VIDEO_RETRIEVAL_ARCHITECTURE.md), [VIDEO_RAG_ARCHITECTURE.md](VIDEO_RAG_ARCHITECTURE.md), [VIDEO_PRIVACY_POLICY.md](VIDEO_PRIVACY_POLICY.md), [MEDIA_TIMELINE_POLICY.md](MEDIA_TIMELINE_POLICY.md), and [PHASE_9_VIDEO_INTELLIGENCE_REPORT.md](PHASE_9_VIDEO_INTELLIGENCE_REPORT.md) for PyAV bounded decoding, adaptive frame sampling, perceptual frame deduplication, bounded keyframe OCR, optional Whisper speech tracks, temporal coordination, and `[F#]`/`[S#]`/`[O#]` RAG.

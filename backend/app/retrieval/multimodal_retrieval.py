@@ -5,8 +5,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from sqlalchemy import select
+
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import TokenLimitExceededError, VisualModelUnavailableError
+from backend.app.database.models.visual_asset import VisualVectorReference
+from backend.app.ml.model_download import verify_local_visual_model
 from backend.app.retrieval.semantic_search import SemanticRetriever
 from backend.app.retrieval.visual_search import VisualRetriever
 
@@ -67,24 +71,49 @@ class MultimodalRetriever:
             text_filtered = int(text_out.get("filtered_stale_or_orphaned") or 0)
 
         if include_visual and visual_top_k > 0 and self._settings.vision_enabled:
-            try:
-                vis_out = self._visual_retriever.search_by_text(
-                    query=query,
-                    top_k=visual_top_k,
-                    knowledge_base_id=knowledge_base_id,
-                    source_ids=source_ids,
-                    asset_types=asset_types,
-                    require_kb_scope=require_kb_scope,
-                )
-                visual_results = list(vis_out.get("results") or [])
-                visual_elapsed_ms = float(vis_out.get("elapsed_ms") or 0.0)
-                visual_filtered = int(vis_out.get("filtered_stale_or_orphaned") or 0)
-            except TokenLimitExceededError:
-                warnings.append(
-                    "Visual search skipped because query exceeded CLIP 77-token sequence limit."
-                )
-            except VisualModelUnavailableError as exc:
-                warnings.append(f"Visual search unavailable: {exc.message}")
+            should_run_visual = True
+            vis_store = getattr(self._visual_retriever, "_vector_store", None)
+            vis_db = getattr(self._visual_retriever, "_db", None)
+            if vis_store is not None and vis_db is not None:
+                try:
+                    if vis_store.count_points(self._settings.qdrant_visual_collection_name) == 0:
+                        should_run_visual = False
+                    elif knowledge_base_id:
+                        with vis_db.session_scope() as session:
+                            stmt = select(VisualVectorReference.id).where(
+                                VisualVectorReference.knowledge_base_id == knowledge_base_id,
+                                VisualVectorReference.index_status == "PUBLISHED",
+                            )
+                            if source_ids:
+                                stmt = stmt.where(VisualVectorReference.source_id.in_(source_ids))
+                            if session.scalar(stmt.limit(1)) is None:
+                                should_run_visual = False
+                except Exception:
+                    should_run_visual = True
+
+            if not should_run_visual:
+                vis_ver = verify_local_visual_model(self._settings)
+                if not vis_ver.verified:
+                    warnings.append(f"Visual search unavailable: {vis_ver.reason}")
+            else:
+                try:
+                    vis_out = self._visual_retriever.search_by_text(
+                        query=query,
+                        top_k=visual_top_k,
+                        knowledge_base_id=knowledge_base_id,
+                        source_ids=source_ids,
+                        asset_types=asset_types,
+                        require_kb_scope=require_kb_scope,
+                    )
+                    visual_results = list(vis_out.get("results") or [])
+                    visual_elapsed_ms = float(vis_out.get("elapsed_ms") or 0.0)
+                    visual_filtered = int(vis_out.get("filtered_stale_or_orphaned") or 0)
+                except TokenLimitExceededError:
+                    warnings.append(
+                        "Visual search skipped because query exceeded CLIP 77-token sequence limit."
+                    )
+                except VisualModelUnavailableError as exc:
+                    warnings.append(f"Visual search unavailable: {exc.message}")
 
         return {
             "query": (query or "").strip(),

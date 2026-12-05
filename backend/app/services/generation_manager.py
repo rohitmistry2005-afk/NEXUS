@@ -30,6 +30,7 @@ from backend.app.database.models.generation_run import GenerationRun
 from backend.app.database.models.knowledge_base import KnowledgeBase
 from backend.app.database.models.source import Source
 from backend.app.database.models.structured_data import StructuredTable
+from backend.app.database.models.video_asset import VideoAsset, VideoFrame
 from backend.app.database.models.visual_asset import VisualAsset, VisualVectorReference
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.conversation_repository import ConversationRepository
@@ -43,6 +44,7 @@ from backend.app.providers.registry import GenerationProviderRegistry
 from backend.app.reasoning.citation_manager import CitationManager
 from backend.app.reasoning.rag_engine import RAGEngine
 from backend.app.retrieval.audio_search import AudioSearchService
+from backend.app.retrieval.video_search import VideoSearchService
 from backend.app.services.search_service import SearchService
 
 logger = get_logger("services.generation_manager")
@@ -60,6 +62,7 @@ class GenerationManager:
         text_encoder: TextEncoder,
         provider_registry: GenerationProviderRegistry,
         audio_search_service: AudioSearchService | None = None,
+        video_search_service: VideoSearchService | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -77,6 +80,7 @@ class GenerationManager:
             text_encoder=text_encoder,
             provider_registry=provider_registry,
             audio_search_service=audio_search_service,
+            video_search_service=video_search_service,
         )
         self._active_lock = threading.Lock()
         self._active_cancels: dict[str, tuple[str, threading.Event]] = {}
@@ -97,6 +101,8 @@ class GenerationManager:
         allow_external_structured_generation: bool = False,
         include_audio_evidence: bool = True,
         allow_external_audio_transcript_generation: bool = False,
+        include_video_evidence: bool = True,
+        allow_external_video_generation: bool = False,
         top_k: int | None = None,
         correlation_id: str | None = None,
         external_cancel_event: threading.Event | None = None,
@@ -167,6 +173,9 @@ class GenerationManager:
                 ),
                 allow_external_audio=bool(
                     allow_external_generation and allow_external_audio_transcript_generation
+                ),
+                allow_external_video=bool(
+                    allow_external_generation and allow_external_video_generation
                 ),
             )
 
@@ -253,6 +262,8 @@ class GenerationManager:
                 allow_external_audio_transcript_generation=(
                     allow_external_audio_transcript_generation
                 ),
+                include_video_evidence=include_video_evidence,
+                allow_external_video_generation=allow_external_video_generation,
                 top_k=top_k,
                 correlation_id=correlation_id,
                 cancel_event=cancel_ev,
@@ -387,6 +398,10 @@ class GenerationManager:
                 )
                 run_row.audio_evidence_count = outcome.audio_evidence_count
                 run_row.external_audio_payload_bytes = outcome.external_audio_payload_bytes
+                run_row.external_video_authorized = outcome.external_video_authorized
+                run_row.video_frame_evidence_count = outcome.video_frame_evidence_count
+                run_row.video_speech_evidence_count = outcome.video_speech_evidence_count
+                run_row.video_ocr_evidence_count = outcome.video_ocr_evidence_count
                 run_row.token_estimation_method = outcome.token_estimation_method
                 run_row.fallback_reason = outcome.fallback_reason
                 run_row.completed_at = now
@@ -452,6 +467,10 @@ class GenerationManager:
                             "audio_transcript_id": getattr(cit, "audio_transcript_id", None),
                             "audio_start_ms": getattr(cit, "audio_start_ms", None),
                             "audio_end_ms": getattr(cit, "audio_end_ms", None),
+                            "video_asset_id": getattr(cit, "video_asset_id", None),
+                            "video_frame_id": getattr(cit, "video_frame_id", None),
+                            "video_timestamp_ms": getattr(cit, "video_timestamp_ms", None),
+                            "video_end_ms": getattr(cit, "video_end_ms", None),
                             "display_range": (cit.source_location_json or {}).get("display_range"),
                             "filename": cit.source_filename,
                             "content_generation": cit.content_generation,
@@ -514,6 +533,11 @@ class GenerationManager:
             "external_audio_transcript_authorized": outcome.external_audio_transcript_authorized,
             "audio_evidence_count": outcome.audio_evidence_count,
             "external_audio_payload_bytes": outcome.external_audio_payload_bytes,
+            "external_video_authorized": outcome.external_video_authorized,
+            "video_frame_evidence_count": outcome.video_frame_evidence_count,
+            "video_speech_evidence_count": outcome.video_speech_evidence_count,
+            "video_ocr_evidence_count": outcome.video_ocr_evidence_count,
+            "external_video_payload_bytes": outcome.external_video_payload_bytes,
             "external_transmission_status": outcome.transmission_status,
             "external_attempts_count": outcome.provider_attempts_count,
             "external_retries_count": outcome.provider_retries_count,
@@ -569,6 +593,10 @@ class GenerationManager:
                     "audio_transcript_id": getattr(c, "audio_transcript_id", None),
                     "audio_start_ms": getattr(c, "audio_start_ms", None),
                     "audio_end_ms": getattr(c, "audio_end_ms", None),
+                    "video_asset_id": getattr(c, "video_asset_id", None),
+                    "video_frame_id": getattr(c, "video_frame_id", None),
+                    "video_timestamp_ms": getattr(c, "video_timestamp_ms", None),
+                    "video_end_ms": getattr(c, "video_end_ms", None),
                     "display_range": (c.source_location_json or {}).get("display_range"),
                     "filename": c.source_filename,
                     "content_generation": c.content_generation,
@@ -606,6 +634,10 @@ class GenerationManager:
             ),
             "audio_evidence_count": int(getattr(run, "audio_evidence_count", 0)),
             "external_audio_payload_bytes": int(getattr(run, "external_audio_payload_bytes", 0)),
+            "external_video_authorized": bool(getattr(run, "external_video_authorized", False)),
+            "video_frame_evidence_count": int(getattr(run, "video_frame_evidence_count", 0)),
+            "video_speech_evidence_count": int(getattr(run, "video_speech_evidence_count", 0)),
+            "video_ocr_evidence_count": int(getattr(run, "video_ocr_evidence_count", 0)),
             "external_transmission_status": run.transmission_status,
             "external_attempts_count": run.provider_attempts_count,
             "external_retries_count": run.provider_retries_count,
@@ -688,6 +720,87 @@ class GenerationManager:
                         return (
                             f"Analytical lineage hash mismatch detected for table "
                             f"'{ev.get('table_name')}'."
+                        )
+                continue
+
+            is_video_ev = (
+                eid[:1] in ("F", "S", "O")
+                or ev.get("modality") in ("video_frame", "video_transcript", "video_ocr")
+                or ev.get("video_asset_id") is not None
+            )
+            if is_video_ev:
+                v_asset = session.get(VideoAsset, str(ev["video_asset_id"]))
+                if (
+                    v_asset is None
+                    or v_asset.processing_status in ("STALE", "DELETING", "FAILED", "CANCELLED")
+                    or int(v_asset.content_generation) != int(src.content_generation)
+                ):
+                    return (
+                        f"Cited video '{ev.get('source_filename')}' changed or became stale "
+                        "during generation."
+                    )
+                if ev.get("video_frame_id"):
+                    v_frame = session.get(VideoFrame, str(ev["video_frame_id"]))
+                    if (
+                        v_frame is None
+                        or v_frame.processing_status in ("STALE", "DELETING", "FAILED")
+                        or int(v_frame.content_generation) != int(src.content_generation)
+                    ):
+                        return f"Cited video frame in '{ev.get('source_filename')}' became stale."
+                if ev.get("modality") == "video_frame" or eid.startswith("F"):
+                    vis_asset = session.get(VisualAsset, str(ev.get("visual_asset_id")))
+                    if (
+                        vis_asset is None
+                        or vis_asset.processing_status in ("STALE", "DELETING")
+                        or int(vis_asset.content_generation) != int(src.content_generation)
+                    ):
+                        return (
+                            f"Cited video frame visual asset '{ev.get('source_filename')}' "
+                            "became stale."
+                        )
+                    vref = (
+                        session.query(VisualVectorReference)
+                        .filter_by(
+                            visual_asset_id=vis_asset.id,
+                            visual_index_generation=int(
+                                ev.get("visual_index_generation", ev["content_generation"])
+                            ),
+                            index_status="PUBLISHED",
+                        )
+                        .first()
+                    )
+                    if vref is None:
+                        return (
+                            f"Published video visual vector for '{ev.get('source_filename')}' "
+                            "disappeared."
+                        )
+                    try:
+                        from backend.app.vision.image_preprocessor import ImagePreprocessor
+
+                        ImagePreprocessor(self._settings).verify_managed_derivative(
+                            v_frame.derivative_storage_reference,
+                            expected_sha256=v_frame.derivative_sha256,
+                            expected_byte_size=v_frame.derivative_byte_size,
+                        )
+                    except Exception as exc:
+                        return f"Video frame derivative verification failed: {exc}"
+                elif ev.get("chunk_id"):
+                    chk = session.get(Chunk, str(ev["chunk_id"]))
+                    if chk is None or chk.content_hash != ev.get("chunk_content_hash"):
+                        return f"Cited video text/OCR chunk '{ev.get('source_filename')}' changed."
+                    vref = (
+                        session.query(VectorReference)
+                        .filter_by(
+                            chunk_id=chk.id,
+                            content_generation=int(ev["content_generation"]),
+                            index_status="PUBLISHED",
+                        )
+                        .first()
+                    )
+                    if vref is None:
+                        return (
+                            f"Published video text vector for '{ev.get('source_filename')}' "
+                            "disappeared."
                         )
                 continue
 
@@ -823,6 +936,7 @@ class GenerationManager:
         allow_external_visual: bool,
         allow_external_structured: bool,
         allow_external_audio: bool,
+        allow_external_video: bool = False,
     ) -> list[dict[str, str]]:
         """Redact prior turns with un-consented modalities before external LLM."""
         if not recent_rows or requested_provider == "local":
@@ -861,6 +975,19 @@ class GenerationManager:
                 )
             ):
                 blocked.append("audio_transcript")
+            if not allow_external_video and (
+                bool(mods & {"video_frame", "video_transcript", "video_ocr"})
+                or (
+                    run_for_m is not None
+                    and (
+                        int(getattr(run_for_m, "video_frame_evidence_count", 0))
+                        + int(getattr(run_for_m, "video_speech_evidence_count", 0))
+                        + int(getattr(run_for_m, "video_ocr_evidence_count", 0))
+                    )
+                    > 0
+                )
+            ):
+                blocked.append("video")
             if not allow_external_visual and (
                 "visual" in mods
                 or (

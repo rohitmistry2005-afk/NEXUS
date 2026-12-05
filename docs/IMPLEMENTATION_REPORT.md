@@ -34,4 +34,6 @@
 
 ## D. Phase 9+ Scope Boundary
 
-Phases 9+ (video, hybrid BM25 + RRF reranking, knowledge graphs, and frontend) remain **not** implemented or installed at this checkpoint.
+- **Phase 9 (Video Intelligence Engine)**: Implemented across `backend/app/video/` (`VideoValidator`, `BoundedVideoDecoder`, `AdaptiveFrameSampler`, `VideoFrameProcessor`, `VideoOcrProcessor`, `VideoAudioProcessor`, `VideoAssetManager`), `VideoDocumentProcessor`, `0013_video_intelligence_schema` (`30` SQLite tables), `VideoSearchService` (`video_transcript`, `video_ocr`, CLIP `VIDEO_KEYFRAME` frame & image-to-frame search with `overlap`/`contained` temporal filtering), `TemporalEvidenceCoordinator`, `PrivacyGate.evaluate_external_video_request`, and `[F#]`/`[S#]`/`[O#]` RAG (verified offline `video_evidence_retrieval` and live Gemini `video_multimodal_grounded_llm`). Full test suite: `97 passed` (`0` failed, `0` skipped); project storage: `2.0719 GB` (`< 3.0 GB` budget).
+
+Phases 10+ (hybrid BM25 + RRF reranking, knowledge graphs, and frontend) remain **not** implemented or installed at this checkpoint.

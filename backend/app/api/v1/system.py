@@ -71,3 +71,10 @@ def get_audio_diagnostics(
     system_service: SystemService = Depends(get_system_service),
 ) -> dict[str, object]:
     return system_service.get_audio_diagnostics()
+
+
+@router.get("/video")
+def get_video_diagnostics(
+    system_service: SystemService = Depends(get_system_service),
+) -> dict[str, object]:
+    return system_service.get_video_diagnostics()

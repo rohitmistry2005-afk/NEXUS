@@ -14,6 +14,7 @@ from backend.app.ingestion.processors.structured_processor import (
     XlsxDocumentProcessor,
 )
 from backend.app.ingestion.processors.text_processor import TextDocumentProcessor
+from backend.app.ingestion.processors.video_processor import VideoDocumentProcessor
 
 
 class ProcessorRegistry:
@@ -60,4 +61,5 @@ def create_default_processor_registry() -> ProcessorRegistry:
     registry._by_type["tsv"] = csv_proc
     registry.register(XlsxDocumentProcessor())
     registry.register(AudioDocumentProcessor())
+    registry.register(VideoDocumentProcessor())
     return registry

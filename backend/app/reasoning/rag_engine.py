@@ -15,6 +15,7 @@ from backend.app.core.exceptions import (
     ExternalAudioNotAuthorizedError,
     ExternalGenerationNotAuthorizedError,
     ExternalStructuredNotAuthorizedError,
+    ExternalVideoNotAuthorizedError,
     ExternalVisualNotAuthorizedError,
     GenerationCancelledError,
     GenerationProviderUnavailableError,
@@ -26,6 +27,7 @@ from backend.app.core.privacy import PrivacyDecision, PrivacyGate, TransmissionS
 from backend.app.database.models.source import Source
 from backend.app.database.repositories.structured_repository import StructuredRepository
 from backend.app.database.session import DatabaseManager
+from backend.app.ml.model_download import verify_local_visual_model
 from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.contracts import (
     GenerationRequest,
@@ -45,6 +47,8 @@ from backend.app.reasoning.grounding_validator import (
 from backend.app.reasoning.prompt_manager import PromptManager
 from backend.app.reasoning.query_processor import QueryProcessor
 from backend.app.retrieval.audio_search import AudioSearchService
+from backend.app.retrieval.temporal_evidence_coordinator import TemporalEvidenceCoordinator
+from backend.app.retrieval.video_search import VideoSearchService
 from backend.app.services.search_service import SearchService
 from backend.app.structured.analytics_engine import AnalyticsEngine
 from backend.app.structured.numerical_validator import NumericalValidator
@@ -101,6 +105,11 @@ class RAGPipelineOutcome:
     external_audio_transcript_authorized: bool = False
     audio_evidence_count: int = 0
     external_audio_payload_bytes: int = 0
+    external_video_authorized: bool = False
+    video_frame_evidence_count: int = 0
+    video_speech_evidence_count: int = 0
+    video_ocr_evidence_count: int = 0
+    external_video_payload_bytes: int = 0
 
 
 _MMSS_RE = re.compile(r"\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b")
@@ -194,6 +203,7 @@ class RAGEngine:
         text_encoder: TextEncoder,
         provider_registry: GenerationProviderRegistry,
         audio_search_service: AudioSearchService | None = None,
+        video_search_service: VideoSearchService | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -206,6 +216,18 @@ class RAGEngine:
                 text_encoder=text_encoder,
                 vector_store=search_service._vector_store,
             )
+        self._video_search = video_search_service
+        if self._video_search is None and hasattr(search_service, "_vector_store"):
+            vis_ret = getattr(search_service, "_visual_retriever", None)
+            clip_enc = getattr(vis_ret, "_encoder", None) if vis_ret is not None else None
+            self._video_search = VideoSearchService(
+                settings=settings,
+                db=db,
+                text_encoder=text_encoder,
+                vector_store=search_service._vector_store,
+                clip_encoder=clip_enc,
+            )
+        self._temporal_coordinator = TemporalEvidenceCoordinator(settings, db)
         self._providers = provider_registry
         self._privacy = PrivacyGate(settings)
         self._query_proc = QueryProcessor(settings, text_encoder)
@@ -233,6 +255,8 @@ class RAGEngine:
         allow_external_structured_generation: bool = False,
         include_audio_evidence: bool = True,
         allow_external_audio_transcript_generation: bool = False,
+        include_video_evidence: bool = True,
+        allow_external_video_generation: bool = False,
         top_k: int | None = None,
         correlation_id: str | None = None,
         cancel_event: threading.Event | None = None,
@@ -286,6 +310,14 @@ class RAGEngine:
                 request_allows_external_audio_transcript=True,
                 audio_payload_bytes=0,
             )
+        if allow_external_video_generation:
+            self._privacy.evaluate_external_video_request(
+                requested_provider=requested_provider,
+                request_allows_external=allow_external_generation,
+                request_allows_external_video=True,
+                video_text_payload_bytes=0,
+                video_frame_payload_bytes=0,
+            )
         initial_tx_status = (
             TransmissionStatus.AUTHORIZED_NOT_ATTEMPTED.value
             if privacy_decision.external_transmission_authorized
@@ -330,6 +362,8 @@ class RAGEngine:
                 vr
                 for vr in mm_res["visual_results"]
                 if vr.get("score", 0.0) >= self._settings.clip_min_similarity_score
+                and vr.get("asset_type") != "VIDEO_KEYFRAME"
+                and vr.get("video_asset_id") is None
             ]
             filtered_visual_count = int(mm_res["filtered_stale_or_orphaned"]["visual"])
             warnings.extend(mm_res.get("warnings") or [])
@@ -353,10 +387,10 @@ class RAGEngine:
 
         _check_cancelled(cancel_event, "post_retrieval")
 
-        # Separate plain document text from audio transcript hits so audio consent is never bypassed
+        # Exclude audio AND video chunks from plain text results so modality opt-in is strict
         plain_text_results: list[dict[str, Any]] = []
         for cand in search_res["results"]:
-            if cand.get("audio_asset_id") is None:
+            if cand.get("audio_asset_id") is None and cand.get("video_asset_id") is None:
                 plain_text_results.append(cand)
 
         audio_candidates: list[dict[str, Any]] = []
@@ -384,6 +418,62 @@ class RAGEngine:
                     "No audio transcript segments matched the requested timestamp range."
                 )
 
+        # Phase 9: Video speech, frame OCR, & CLIP keyframe retrieval + temporal coordination
+        video_speech_candidates: list[dict[str, Any]] = []
+        video_ocr_candidates: list[dict[str, Any]] = []
+        video_frame_candidates: list[dict[str, Any]] = []
+        filtered_video_count = 0
+        if (
+            include_video_evidence
+            and self._settings.video_enabled
+            and self._video_search is not None
+        ):
+            want_clip_frames = bool(
+                self._settings.vision_enabled
+                and getattr(self._video_search, "_clip_encoder", None) is not None
+                and verify_local_visual_model(self._settings).verified
+            )
+            v_mods = ["transcript", "ocr"] + (["frame"] if want_clip_frames else [])
+            v_res = self._video_search.search(
+                query=prepared.retrieval_query,
+                top_k=max(
+                    self._settings.video_rag_max_speech_evidence,
+                    self._settings.video_rag_max_ocr_evidence,
+                ),
+                knowledge_base_id=knowledge_base_id,
+                source_ids=source_ids,
+                modalities=v_mods,
+                start_ms_gte=start_ms_gte,
+                end_ms_lte=end_ms_lte,
+                min_score=self._settings.rag_min_evidence_score,
+                require_kb_scope=True,
+            )
+            filtered_video_count = int(v_res.get("filtered_stale_or_orphaned") or 0)
+            raw_v_speech = [
+                r
+                for r in (v_res.get("transcript_results") or [])
+                if float(r.get("score") or 0.0) >= self._settings.rag_min_evidence_score
+            ]
+            raw_v_ocr = [
+                r
+                for r in (v_res.get("ocr_results") or [])
+                if float(r.get("score") or 0.0) >= self._settings.rag_min_evidence_score
+            ]
+            raw_v_frames = [
+                r
+                for r in (v_res.get("frame_results") or [])
+                if float(r.get("score") or 0.0) >= self._settings.clip_min_similarity_score
+            ]
+            (
+                video_speech_candidates,
+                video_ocr_candidates,
+                video_frame_candidates,
+            ) = self._temporal_coordinator.coordinate(
+                speech_candidates=raw_v_speech,
+                ocr_candidates=raw_v_ocr,
+                frame_candidates=raw_v_frames,
+            )
+
         # 4. Select deduplicated compatible evidence & handle empty retrieval abstention
         if progress_cb:
             progress_cb("BUILDING_CONTEXT", {"request_id": request_id})
@@ -410,11 +500,15 @@ class RAGEngine:
             and not visual_candidates
             and not structured_candidates
             and not audio_candidates
+            and not video_speech_candidates
+            and not video_ocr_candidates
+            and not video_frame_candidates
         ):
             filtered_total = (
                 int(search_res["filtered_stale_or_orphaned"])
                 + filtered_visual_count
                 + filtered_audio_count
+                + filtered_video_count
             )
             abst = self._abstention.build_retrieval_abstention(
                 knowledge_base_id=knowledge_base_id,
@@ -456,10 +550,14 @@ class RAGEngine:
         has_visual = bool(visual_candidates)
         has_structured = bool(structured_candidates)
         has_audio = bool(audio_candidates)
+        has_video = bool(
+            video_frame_candidates or video_speech_candidates or video_ocr_candidates
+        )
         system_instructions = self._prompts.get_system_instructions(
             include_visual=has_visual,
             include_structured=has_structured,
             include_audio=has_audio,
+            include_video=has_video,
         )
         built = self._context_builder.build(
             question=prepared.original_question,
@@ -469,6 +567,9 @@ class RAGEngine:
             selected_visual_candidates=visual_candidates,
             selected_structured_candidates=structured_candidates,
             selected_audio_candidates=audio_candidates,
+            selected_video_frame_candidates=video_frame_candidates,
+            selected_video_speech_candidates=video_speech_candidates,
+            selected_video_ocr_candidates=video_ocr_candidates,
         )
         warnings.extend(built.warnings)
         _check_cancelled(cancel_event, "context_ready")
@@ -563,6 +664,14 @@ class RAGEngine:
                 not built.evidences
                 and not (active_visual_evidences and send_visual_external)
                 and not (active_structured_evidences and send_structured_external)
+                and not (
+                    allow_external_video_generation
+                    and (
+                        built.video_frame_evidences
+                        or built.video_speech_evidences
+                        or built.video_ocr_evidences
+                    )
+                )
             ):
                 raise ExternalAudioNotAuthorizedError(
                     "External audio transcript generation requires explicit opt-in "
@@ -578,6 +687,56 @@ class RAGEngine:
                 warnings.append(
                     "Audio transcript excerpts were excluded from external provider payload "
                     "because allow_external_audio_transcript_generation=false."
+                )
+
+        # Enforce privacy boundary for outbound video-derived evidence (raw video ALWAYS blocked)
+        send_video_external = False
+        active_vframe_evidences = list(built.video_frame_evidences)
+        active_vspeech_evidences = list(built.video_speech_evidences)
+        active_vocr_evidences = list(built.video_ocr_evidences)
+        has_any_video = bool(
+            active_vframe_evidences or active_vspeech_evidences or active_vocr_evidences
+        )
+        if requested_provider != "local" and has_any_video:
+            if allow_external_video_generation:
+                send_video_external = self._privacy.evaluate_external_video_request(
+                    requested_provider=requested_provider,
+                    request_allows_external=allow_external_generation,
+                    request_allows_external_video=True,
+                    video_text_payload_bytes=built.video_text_payload_bytes,
+                    video_frame_payload_bytes=built.video_frame_payload_bytes,
+                    existing_visual_payload_bytes=(
+                        built.visual_payload_bytes if send_visual_external else 0
+                    ),
+                    video_frame_count=len(active_vframe_evidences),
+                    existing_visual_count=(
+                        len(active_visual_evidences) if send_visual_external else 0
+                    ),
+                )
+            elif (
+                not built.evidences
+                and not (active_visual_evidences and send_visual_external)
+                and not (active_structured_evidences and send_structured_external)
+                and not (active_audio_evidences and send_audio_external)
+            ):
+                raise ExternalVideoNotAuthorizedError(
+                    "External video generation requires explicit opt-in "
+                    "(NEXUS_ALLOW_EXTERNAL_VIDEO_GENERATION=true and "
+                    "allow_external_video_generation=true).",
+                    details={
+                        "provider": requested_provider,
+                        "video_frame_evidences": len(active_vframe_evidences),
+                        "video_speech_evidences": len(active_vspeech_evidences),
+                        "video_ocr_evidences": len(active_vocr_evidences),
+                    },
+                )
+            else:
+                active_vframe_evidences = []
+                active_vspeech_evidences = []
+                active_vocr_evidences = []
+                warnings.append(
+                    "Video-derived frames, speech transcripts, and OCR excerpts were excluded from "
+                    "external provider payload because allow_external_video_generation=false."
                 )
 
         # 6. Execute generation via provider abstraction with truthful transmission audit
@@ -610,6 +769,22 @@ class RAGEngine:
                 else []
             ),
             allow_external_audio_transcript=send_audio_external,
+            video_frame_evidences=(
+                active_vframe_evidences
+                if (not provider.is_external or send_video_external)
+                else []
+            ),
+            video_speech_evidences=(
+                active_vspeech_evidences
+                if (not provider.is_external or send_video_external)
+                else []
+            ),
+            video_ocr_evidences=(
+                active_vocr_evidences
+                if (not provider.is_external or send_video_external)
+                else []
+            ),
+            allow_external_video=send_video_external,
         )
 
         _check_cancelled(cancel_event, "pre_generation")
@@ -641,6 +816,7 @@ class RAGEngine:
             ExternalVisualNotAuthorizedError,
             ExternalStructuredNotAuthorizedError,
             ExternalAudioNotAuthorizedError,
+            ExternalVideoNotAuthorizedError,
             ContextBudgetExceededError,
         ):
             raise
@@ -756,6 +932,11 @@ class RAGEngine:
             if (external_transmitted and send_audio_external)
             else 0
         )
+        video_tx_bytes = (
+            (built.video_text_payload_bytes + built.video_frame_payload_bytes)
+            if (external_transmitted and send_video_external)
+            else 0
+        )
         numerical_invalid = False
         if active_structured_evidences:
             for se in active_structured_evidences:
@@ -818,6 +999,15 @@ class RAGEngine:
                 external_structured_authorized=send_structured_external,
                 structured_evidence_count=len(active_structured_evidences),
                 external_structured_payload_bytes=struct_tx_bytes,
+                analytical_query_run_id=primary_query_run_id,
+                external_audio_transcript_authorized=send_audio_external,
+                audio_evidence_count=len(built.audio_evidences),
+                external_audio_payload_bytes=audio_tx_bytes,
+                external_video_authorized=send_video_external,
+                video_frame_evidence_count=len(built.video_frame_evidences),
+                video_speech_evidence_count=len(built.video_speech_evidences),
+                video_ocr_evidence_count=len(built.video_ocr_evidences),
+                external_video_payload_bytes=video_tx_bytes,
             )
 
         if grounding_res.status in (
@@ -869,6 +1059,18 @@ class RAGEngine:
                 external_visual_authorized=send_visual_external,
                 visual_evidence_count=len(built.visual_evidences),
                 external_image_payload_bytes=visual_tx_bytes,
+                external_structured_authorized=send_structured_external,
+                structured_evidence_count=len(built.structured_evidences),
+                external_structured_payload_bytes=struct_tx_bytes,
+                analytical_query_run_id=primary_query_run_id,
+                external_audio_transcript_authorized=send_audio_external,
+                audio_evidence_count=len(built.audio_evidences),
+                external_audio_payload_bytes=audio_tx_bytes,
+                external_video_authorized=send_video_external,
+                video_frame_evidence_count=len(built.video_frame_evidences),
+                video_speech_evidence_count=len(built.video_speech_evidences),
+                video_ocr_evidence_count=len(built.video_ocr_evidences),
+                external_video_payload_bytes=video_tx_bytes,
             )
 
         warnings.extend(grounding_res.warnings)
@@ -910,6 +1112,11 @@ class RAGEngine:
             external_audio_transcript_authorized=send_audio_external,
             audio_evidence_count=len(built.audio_evidences),
             external_audio_payload_bytes=audio_tx_bytes,
+            external_video_authorized=send_video_external,
+            video_frame_evidence_count=len(built.video_frame_evidences),
+            video_speech_evidence_count=len(built.video_speech_evidences),
+            video_ocr_evidence_count=len(built.video_ocr_evidences),
+            external_video_payload_bytes=video_tx_bytes,
         )
 
     def _validate_or_repair(

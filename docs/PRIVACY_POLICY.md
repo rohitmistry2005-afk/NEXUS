@@ -1,4 +1,4 @@
-# NEXUS Privacy & External Data Transmission Policy (Phases 5–6)
+# NEXUS Privacy & External Data Transmission Policy (Phases 5–9)
 
 ## Core Guarantees
 
@@ -35,3 +35,7 @@ When a user explicitly authorizes `provider="gemini"` with `allow_external_gener
 2. **Payload Budget & Local Mode**: Local `structured_analysis` executes deterministically on SQLite rows via `AnalyticsEngine` with zero external egress. External structured requests enforce `NEXUS_STRUCTURED_EXTERNAL_MAX_PAYLOAD_BYTES=65536`.
 3. **Structured Audit & Deletion**: `GenerationRun` records `external_structured_authorized` and `external_structured_payload_bytes`; source deletion removes Qdrant `structured_table` points, cascades SQLite structured rows, and marks linked citations `SOURCE_DELETED`.
 4. **Audio Transcript Dual Opt-In & Zero Raw Audio Egress**: See [AUDIO_PRIVACY_POLICY.md](AUDIO_PRIVACY_POLICY.md). Raw audio files/waveforms are always blocked (`NEXUS_ALLOW_EXTERNAL_RAW_AUDIO=false`, `403`); external transmission of transcript excerpts requires both `NEXUS_ALLOW_EXTERNAL_AUDIO_TRANSCRIPT_GENERATION=true` and `allow_external_audio_transcript_generation=true` (enforced even on hits stored in `nexus_text_v1`), bounded to `32,768` bytes and audited on `GenerationRun`.
+
+## Phase 9 Video Privacy Controls
+
+5. **Video Evidence Dual Opt-In & Zero Raw Video Egress**: See [VIDEO_PRIVACY_POLICY.md](VIDEO_PRIVACY_POLICY.md). Raw video containers (`.mp4`, `.mov`, `.mkv`, `.webm`) and raw audio tracks are never uploaded externally (`NEXUS_ALLOW_EXTERNAL_RAW_VIDEO=false`). Transmitting `[F#]` EXIF-stripped keyframe derivatives, `[S#]` video speech transcripts, or `[O#]` frame OCR externally requires both `NEXUS_ALLOW_EXTERNAL_VIDEO_GENERATION=true` and per-request `allow_external_video_generation=true` (raises `403 EXTERNAL_VIDEO_NOT_AUTHORIZED` otherwise), respects cumulative visual and `32,768`-byte text caps, and redacts un-consented prior video turns from conversation history before subsequent external LLM calls.

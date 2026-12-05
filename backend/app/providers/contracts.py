@@ -126,6 +126,83 @@ class PromptAudioEvidence:
 
 
 @dataclass(frozen=True)
+class PromptVideoFrameEvidence:
+    """Server-owned bounded video keyframe PNG derivative & timestamp for generation."""
+
+    evidence_id: str
+    video_asset_id: str
+    video_frame_id: str
+    visual_asset_id: str | None
+    source_id: str
+    source_filename: str
+    frame_index: int
+    timestamp_ms: int
+    display_timestamp: str
+    media_type: str
+    width: int
+    height: int
+    content_generation: int
+    visual_index_generation: int
+    image_hash: str
+    score: float
+    derivative_storage_reference: str
+    extraction_reason: str = "interval"
+    ocr_text_preview: str | None = None
+    timing_provenance: str | None = None
+    model_revision: str = ""
+
+
+@dataclass(frozen=True)
+class PromptVideoSpeechEvidence:
+    """Server-owned timestamped video speech excerpt (never raw audio) for generation."""
+
+    evidence_id: str
+    video_asset_id: str
+    audio_asset_id: str
+    transcript_id: str
+    source_id: str
+    chunk_id: str | None
+    source_filename: str
+    content_generation: int
+    index_generation: int
+    content_hash: str
+    start_ms: int
+    end_ms: int
+    display_range: str
+    text: str
+    score: float
+    segment_ids: list[str] = field(default_factory=list)
+    language: str | None = None
+    model_id: str | None = None
+    model_revision: str | None = None
+    timing_provenance: str | None = None
+    processing_completeness: str = "COMPLETE"
+
+
+@dataclass(frozen=True)
+class PromptVideoOcrEvidence:
+    """Server-owned timestamped on-frame OCR text unit for video grounding."""
+
+    evidence_id: str
+    video_asset_id: str
+    video_frame_id: str
+    frame_index: int
+    source_id: str
+    chunk_id: str | None
+    source_filename: str
+    content_generation: int
+    index_generation: int
+    content_hash: str
+    timestamp_ms: int
+    display_timestamp: str
+    text: str
+    score: float
+    visual_asset_id: str | None = None
+    timing_provenance: str | None = None
+    processing_completeness: str = "COMPLETE"
+
+
+@dataclass(frozen=True)
 class GenerationRequest:
     """Provider-independent generation invocation request."""
 
@@ -145,6 +222,10 @@ class GenerationRequest:
     allow_external_structured: bool = False
     audio_evidences: list[PromptAudioEvidence] = field(default_factory=list)
     allow_external_audio_transcript: bool = False
+    video_frame_evidences: list[PromptVideoFrameEvidence] = field(default_factory=list)
+    video_speech_evidences: list[PromptVideoSpeechEvidence] = field(default_factory=list)
+    video_ocr_evidences: list[PromptVideoOcrEvidence] = field(default_factory=list)
+    allow_external_video: bool = False
 
 
 @dataclass

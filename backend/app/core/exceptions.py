@@ -393,3 +393,28 @@ class AudioAssetNotFoundError(NexusError):
 class ExternalAudioNotAuthorizedError(NexusError):
     error_code = "EXTERNAL_AUDIO_NOT_AUTHORIZED"
     http_status = 403
+
+
+class VideoProcessingDisabledError(NexusError):
+    error_code = "VIDEO_PROCESSING_DISABLED"
+    http_status = 503
+
+
+class VideoValidationError(NexusError):
+    error_code = "VIDEO_VALIDATION_ERROR"
+    http_status = 400
+
+
+class VideoDecodingError(NexusError):
+    error_code = "VIDEO_DECODING_ERROR"
+    http_status = 422
+
+
+class VideoAssetNotFoundError(NexusError):
+    error_code = "VIDEO_ASSET_NOT_FOUND"
+    http_status = 404
+
+
+class ExternalVideoNotAuthorizedError(NexusError):
+    error_code = "EXTERNAL_VIDEO_NOT_AUTHORIZED"
+    http_status = 403

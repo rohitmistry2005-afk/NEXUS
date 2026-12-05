@@ -39,6 +39,7 @@ from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.registry import GenerationProviderRegistry
 from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.table_search import TableSearchService
+from backend.app.retrieval.video_search import VideoSearchService
 from backend.app.schemas.common import ErrorResponse
 from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
@@ -53,6 +54,7 @@ from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
 from backend.app.services.structured_service import StructuredService
 from backend.app.services.system_service import SystemService
+from backend.app.services.video_service import VideoService
 from backend.app.services.visual_service import VisualService
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 from backend.app.vision.clip_encoder import ClipEncoder
@@ -91,6 +93,8 @@ class AppContainer:
     table_search_service: TableSearchService
     audio_service: AudioService
     audio_search_service: AudioSearchService
+    video_service: VideoService
+    video_search_service: VideoSearchService
     provider_registry: GenerationProviderRegistry
     conversation_service: ConversationService
     generation_manager: GenerationManager
@@ -193,6 +197,14 @@ def build_container(
         text_encoder=text_encoder,
         vector_store=vector_store,
     )
+    video_service = VideoService(settings=settings, db=db)
+    video_search_service = VideoSearchService(
+        settings=settings,
+        db=db,
+        text_encoder=text_encoder,
+        vector_store=vector_store,
+        clip_encoder=clip_encoder,
+    )
     job_service = JobService(
         db=db,
         queue=job_queue,
@@ -219,6 +231,7 @@ def build_container(
         text_encoder=text_encoder,
         provider_registry=provider_registry,
         audio_search_service=audio_search_service,
+        video_search_service=video_search_service,
     )
     return AppContainer(
         settings=settings,
@@ -248,6 +261,8 @@ def build_container(
         table_search_service=table_search_service,
         audio_service=audio_service,
         audio_search_service=audio_search_service,
+        video_service=video_service,
+        video_search_service=video_search_service,
         provider_registry=provider_registry,
         conversation_service=conversation_service,
         generation_manager=generation_manager,
@@ -404,7 +419,8 @@ def create_app(
         allow_headers=["Content-Type", "X-Correlation-ID"],
     )
 
-    max_upload_request_bytes = (cfg.max_pdf_size_mb + 2) * 1024 * 1024
+    max_upload_mb = max(cfg.max_pdf_size_mb, cfg.max_video_upload_mb)
+    max_upload_request_bytes = (max_upload_mb + 2) * 1024 * 1024
     app.add_middleware(
         BoundedUploadMiddleware,
         upload_path=f"{cfg.api_v1_prefix}/sources/upload",

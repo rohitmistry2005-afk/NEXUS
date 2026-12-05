@@ -38,6 +38,8 @@ def chat_turn(
         allow_external_audio_transcript_generation=(
             payload.allow_external_audio_transcript_generation
         ),
+        include_video_evidence=payload.include_video_evidence,
+        allow_external_video_generation=payload.allow_external_video_generation,
         top_k=payload.top_k,
         correlation_id=get_correlation_id(),
     )
@@ -67,6 +69,8 @@ async def stream_chat_turn(
         "allow_external_audio_transcript_generation": (
             payload.allow_external_audio_transcript_generation
         ),
+        "include_video_evidence": payload.include_video_evidence,
+        "allow_external_video_generation": payload.allow_external_video_generation,
         "top_k": payload.top_k,
         "correlation_id": get_correlation_id(),
     }

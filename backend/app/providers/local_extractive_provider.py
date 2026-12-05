@@ -69,6 +69,9 @@ class LocalExtractiveProvider(GenerationProvider):
             and not request.visual_evidences
             and not request.structured_evidences
             and not request.audio_evidences
+            and not request.video_frame_evidences
+            and not request.video_speech_evidences
+            and not request.video_ocr_evidences
         ):
             payload = StructuredGenerationPayload(
                 answer=(
@@ -196,6 +199,44 @@ class LocalExtractiveProvider(GenerationProvider):
             lines.append(f"[{ae.evidence_id}] ({a_loc}) {a_excerpt}")
             claims.append(StructuredClaim(text=a_excerpt[:1500], evidence_ids=[ae.evidence_id]))
 
+        has_video = False
+        for fe in request.video_frame_evidences[:3]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Local extractive generation was cancelled.")
+            has_video = True
+            f_desc = (
+                f"Sampled frame #{fe.frame_index} from {fe.source_filename} at "
+                f"{fe.display_timestamp} ({fe.extraction_reason})"
+            )
+            if fe.ocr_text_preview:
+                f_desc += f" — Frame OCR: {fe.ocr_text_preview[:240]}"
+            lines.append(f"[{fe.evidence_id}] ({f_desc})")
+            claims.append(StructuredClaim(text=f_desc[:1500], evidence_ids=[fe.evidence_id]))
+
+        for se in request.video_speech_evidences[:4]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Local extractive generation was cancelled.")
+            s_excerpt = self._select_best_excerpt(se.text, q_terms) or se.text[:500]
+            if not s_excerpt:
+                continue
+            has_video = True
+            s_loc = f"{se.source_filename}, speech {se.display_range}"
+            if se.language:
+                s_loc += f", lang={se.language}"
+            lines.append(f"[{se.evidence_id}] ({s_loc}) {s_excerpt}")
+            claims.append(StructuredClaim(text=s_excerpt[:1500], evidence_ids=[se.evidence_id]))
+
+        for oe in request.video_ocr_evidences[:4]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Local extractive generation was cancelled.")
+            o_excerpt = self._select_best_excerpt(oe.text, q_terms) or oe.text[:500]
+            if not o_excerpt:
+                continue
+            has_video = True
+            o_loc = f"{oe.source_filename}, frame #{oe.frame_index} at {oe.display_timestamp} OCR"
+            lines.append(f"[{oe.evidence_id}] ({o_loc}) {o_excerpt}")
+            claims.append(StructuredClaim(text=o_excerpt[:1500], evidence_ids=[oe.evidence_id]))
+
         if not claims:
             payload = StructuredGenerationPayload(
                 answer=(
@@ -220,9 +261,13 @@ class LocalExtractiveProvider(GenerationProvider):
             "structured_analysis"
             if has_structured
             else (
-                "visual_retrieval"
-                if has_visual
-                else ("audio_transcript_retrieval" if has_audio else "extractive")
+                "video_evidence_retrieval"
+                if has_video
+                else (
+                    "visual_retrieval"
+                    if has_visual
+                    else ("audio_transcript_retrieval" if has_audio else "extractive")
+                )
             )
         )
         limitations = [
@@ -240,6 +285,11 @@ class LocalExtractiveProvider(GenerationProvider):
         if has_audio:
             limitations.append(
                 "Audio claims are grounded strictly to Whisper transcript segments and timestamps."
+            )
+        if has_video:
+            limitations.append(
+                "Video evidence reflects discrete sampled keyframes, Tesseract frame OCR, and "
+                "Whisper speech transcripts rather than continuous local VLM video watching."
             )
 
         answer = "\n\n".join(lines)
