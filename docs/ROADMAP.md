@@ -18,7 +18,7 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 7 | Structured Data & Table Intelligence | Complete (Validated — `0009` + `0010` Phase 7.1 hardening, CSV/TSV/XLSX/PDF/DOCX Tables, Exact Decimal & ID Semantics, Batched Analytics & Lineage, `[T#]`/`C#` RAG) |
 | Phase 8 | Audio Intelligence | Complete (Validated — `0011` + `0012` Phase 8.1 hardening, PyAV `av==19.0.2`, Local CPU Whisper Tiny, CanonicalMediaTimeline, Timestamped Audio Search & `[A#]` RAG) |
 | Phase 9 | Video Intelligence | Complete (Validated — `0013`, PyAV Frame/Audio Decoding, Adaptive Sampling & dHash Dedup, Frame OCR, CLIP `VIDEO_KEYFRAME` Indexing, Unified Video Search & `[F#]`/`[S#]`/`[O#]` RAG) |
-| Phase 10 | Hybrid Retrieval & Reranking | Pending |
+| Phase 10 | Hybrid Retrieval & Reranking | Complete (Validated — `0014`, SQLite FTS5 `chunk_fts_v1` BM25, Zero-ML Lexical Mode, `reciprocal_rank_fusion`, `LightweightReranker`, `ModalityAwareDeduplicator`, `POST /api/v1/search/hybrid`, & Lexical Drift Reconciliation) |
 | Phase 11 | ML Query Classification & Routing | Pending |
 | Phase 12 | Knowledge Graph & Relationship Intelligence | Pending |
 | Phase 13 | Multimodal Reasoning & Evidence Verification | Pending |
@@ -27,7 +27,7 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 | Phase 16 | Full-Stack Integration, Security & Testing | Pending |
 | Phase 17 | Documentation & Deployment | Pending |
 
-## Completed Milestones (Phases 0–8)
+## Completed Milestones (Phases 0–10)
 
 1. **Phase 0**: Hardware audit, isolated `.venv`, minimal dependency pinning, environment configuration.
 2. **Phase 1**: Application-level `ResourceGuard`, `StorageManager`, `ModelManager`, `WorkerManager`, structured logging, and exceptions.
@@ -40,3 +40,4 @@ This roadmap tracks all planned phases of **NEXUS — Multimodal RAG Knowledge I
 9. **Phase 8**: Safe `.wav`/`.mp3`/`.flac`/`.m4a`/`.ogg` container/codec validation (`av==19.0.2`), bounded `30 s` / `2 s` mono `16 kHz` float32 window streaming & non-finite/silence preprocessing, local CPU `openai/whisper-tiny` (`169d4a4341b33bc18d8881c4b69c2e104e1cc0af`) transcription with `ModelManager` single-heavy-model slot eviction, `AudioAsset`/`AudioTranscript`/`AudioSegment` persistence (`0011`), timestamp-aware `AudioSearchService` (`nexus_text_v1`), strict audio-transcript consent gate (zero raw-audio egress), and `[A#]` timestamped audio RAG (local `audio_transcript_retrieval` & verified live Gemini `audio_transcript_grounded_llm`).
 10. **Phase 8.1**: Canonical `Fraction` PTS timeline (`CanonicalMediaTimeline`), active-speech silence-gap splitting (`onset_mae_ms = 91 ms`, `mean_temporal_iou = 0.9039`), paused decode deadline across yields, corrupted-packet `PARTIAL` completeness telemetry (`0012`), overlap-scoped deduplication preserving genuine repeats, `overlap`/`contained` temporal search filter modes, and cross-turn conversation-history redaction for un-consented audio/visual/structured turns (`checkpoint-phase-8-1`).
 11. **Phase 9**: Safe `.mp4`/`.mov`/`.mkv`/`.webm` validation (`<= 100 MB`, `<= 900 s`, `<= 1920x1080`, `<= 60 fps`), `BoundedVideoDecoder` + `AdaptiveFrameSampler` (`<= 120` frames, uniform + scene-change), `64`-bit dHash static frame deduplication & EXIF-stripped PNG/thumbnail derivatives bridged to `VisualAsset` (`VIDEO_KEYFRAME`), bounded frame OCR (`<= 60` unique frames, `ocr_wer = 0.0`) + optional Whisper Tiny speech track, `VideoAsset`/`VideoFrame` schema (`0013`), unified MiniLM + CLIP `VideoSearchService` (`P@1 = 1.0`, `MRR = 1.0`, `nDCG@5 = 1.0`, `0` leakage), `TemporalEvidenceCoordinator`, and dual-consent `[F#]`/`[S#]`/`[O#]` RAG (local `video_evidence_retrieval` & verified live Gemini `video_multimodal_grounded_llm`, `checkpoint-phase-9`).
+12. **Phase 10**: Persistent SQLite FTS5 lexical engine (`0014_hybrid_retrieval_schema`, `chunk_fts_v1` with `tokenize='unicode61'`, `LexicalIndexState`, `generation_runs.retrieval_mode`), injection-safe `sanitize_fts5_query`, zero-neural-model `LexicalSearchService` + `retrieval_mode="lexical"` RAG, `reciprocal_rank_fusion`, CPU-only deterministic `LightweightReranker`, `ModalityAwareDeduplicator` preserving cross-modal corroboration, `HybridSearchService` (`POST /api/v1/search/hybrid`), and `LexicalReconciliationService` (`dry_run=True` drift detection & automatic backfill/orphan cleanup; `checkpoint-phase-10`).

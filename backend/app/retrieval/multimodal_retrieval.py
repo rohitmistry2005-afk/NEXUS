@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 
@@ -28,10 +28,12 @@ class MultimodalRetriever:
         settings: Settings,
         text_retriever: SemanticRetriever,
         visual_retriever: VisualRetriever,
+        hybrid_search: Any | None = None,
     ) -> None:
         self._settings = settings
         self._text_retriever = text_retriever
         self._visual_retriever = visual_retriever
+        self._hybrid_search = hybrid_search
 
     def search(
         self,
@@ -46,6 +48,8 @@ class MultimodalRetriever:
         require_kb_scope: bool = False,
         file_types: list[str] | None = None,
         asset_types: list[str] | None = None,
+        mode: Literal["hybrid", "dense", "lexical"] | None = None,
+        min_score: float | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         warnings: list[str] = []
@@ -56,21 +60,56 @@ class MultimodalRetriever:
         visual_elapsed_ms = 0.0
         text_filtered = 0
         visual_filtered = 0
+        dedup_count = 0
+        eff_mode = (
+            mode
+            if mode is not None
+            else (
+                self._settings.hybrid_default_mode
+                if self._settings.hybrid_retrieval_enabled and self._hybrid_search is not None
+                else "dense"
+            )
+        )
 
         if include_text and text_top_k > 0:
-            text_out = self._text_retriever.search(
-                query=query,
-                top_k=text_top_k,
-                knowledge_base_id=knowledge_base_id,
-                source_ids=source_ids,
-                file_types=file_types,
-                require_kb_scope=require_kb_scope,
-            )
-            text_results = list(text_out.get("results") or [])
-            text_elapsed_ms = float(text_out.get("elapsed_ms") or 0.0)
-            text_filtered = int(text_out.get("filtered_stale_or_orphaned") or 0)
+            if self._hybrid_search is not None and eff_mode != "dense":
+                text_out = self._hybrid_search.search(
+                    query=query,
+                    mode=eff_mode,
+                    top_k=text_top_k,
+                    knowledge_base_id=knowledge_base_id,
+                    source_ids=source_ids,
+                    file_types=file_types,
+                    min_score=min_score,
+                    require_kb_scope=require_kb_scope,
+                )
+                text_results = list(text_out.get("results") or [])
+                text_elapsed_ms = float(
+                    (text_out.get("timings_ms") or {}).get("total_ms") or 0.0
+                )
+                text_filtered = int(text_out.get("filtered_stale_or_orphaned") or 0)
+                dedup_count = int(text_out.get("deduplicated_count") or 0)
+                warnings.extend(text_out.get("warnings") or [])
+            else:
+                text_out = self._text_retriever.search(
+                    query=query,
+                    top_k=text_top_k,
+                    knowledge_base_id=knowledge_base_id,
+                    source_ids=source_ids,
+                    file_types=file_types,
+                    min_score=min_score,
+                    require_kb_scope=require_kb_scope,
+                )
+                text_results = list(text_out.get("results") or [])
+                text_elapsed_ms = float(text_out.get("elapsed_ms") or 0.0)
+                text_filtered = int(text_out.get("filtered_stale_or_orphaned") or 0)
 
-        if include_visual and visual_top_k > 0 and self._settings.vision_enabled:
+        if (
+            include_visual
+            and visual_top_k > 0
+            and self._settings.vision_enabled
+            and eff_mode != "lexical"
+        ):
             should_run_visual = True
             vis_store = getattr(self._visual_retriever, "_vector_store", None)
             vis_db = getattr(self._visual_retriever, "_db", None)
@@ -128,6 +167,8 @@ class MultimodalRetriever:
             "visual_results": visual_results,
             "total_text_results": len(text_results),
             "total_visual_results": len(visual_results),
+            "retrieval_mode": eff_mode,
+            "deduplicated_count": dedup_count,
             "filtered_stale_or_orphaned": {
                 "text": text_filtered,
                 "visual": visual_filtered,

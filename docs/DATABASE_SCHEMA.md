@@ -1,4 +1,4 @@
-# NEXUS Database Schema (Phases 2–9)
+# NEXUS Database Schema (Phases 2–10)
 
 ## Engine & Migrations
 
@@ -58,3 +58,9 @@ erDiagram
 29. **`video_assets`**: Tracks source-scoped validated video container/stream properties (`container_format`, `codec`, `duration_ms`, `width`, `height`, `fps`, `rotation_degrees`, `has_audio`, `audio_codec`, `audio_sample_rate`, `audio_channels`), canonical timeline provenance (`stream_start_ms`, `container_origin_ms`, `timing_provenance`), sampling policy (`frame_sampling_policy_json`), frame counts (`decoded_frame_count`, `retained_frame_count`, `unique_frame_count`, `ocr_evaluated_count`), corruption telemetry (`corrupted_packet_count`, `estimated_lost_ms`), and `processing_completeness`.
 30. **`video_frames`**: Stores sampled keyframes linked to `video_assets` (`frame_index`, `timestamp_ms`, `duration_hint_ms`, `timing_provenance`, `extraction_reason`, `scene_score`, optional bridged `visual_asset_id`, `is_duplicate`, `duplicate_of_frame_index`, `duplicate_hamming`, SHA-256 `image_hash`, `perceptual_hash`, managed PNG/thumbnail references, `ocr_text_preview`, `ocr_word_count`, `ocr_status`).
 - Extends `content_units`, `chunks`, `visual_assets`, and `citations` with `video_asset_id`, `video_frame_id`, and `video_timestamp_ms`, and extends `generation_runs` with `external_video_authorized`, `video_frame_evidence_count`, `video_speech_evidence_count`, `video_ocr_evidence_count`, and `external_video_payload_bytes`.
+
+## Phase 10 Hybrid Retrieval Schema (Migration `0014_hybrid_retrieval_schema`, `32` Non-Shadow Tables / `37` Total SQLite Objects)
+
+31. **`lexical_index_states`**: Tracks per-source SQLite FTS5 synchronization state (`source_id` PK, `knowledge_base_id`, `active_content_generation`, `indexed_chunk_count`, `index_status` [`READY` | `STALE` | `DELETING`], `tokenizer_name` [`unicode61`], `last_indexed_at`, `updated_at`).
+32. **`chunk_fts_v1` (`USING fts5`)**: Persistent SQLite FTS5 virtual full-text index over active chunk text (`chunk_id UNINDEXED`, `source_id UNINDEXED`, `knowledge_base_id UNINDEXED`, `modality UNINDEXED`, `content_generation UNINDEXED`, `text`, `tokenize='unicode61'`), backed by SQLite's five `chunk_fts_v1_*` internal shadow tables (`content`, `data`, `docsize`, `idx`, `config`).
+- Extends `generation_runs` with `retrieval_mode` (default `"hybrid"`, server default `'hybrid'`) and backfills active chunks into `chunk_fts_v1` during migration.

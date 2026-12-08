@@ -291,6 +291,18 @@ class Settings(BaseSettings):
     allow_external_video_generation: bool = False
     allow_external_raw_video: bool = False
 
+    # Phase 10 Hybrid Retrieval settings
+    hybrid_retrieval_enabled: bool = True
+    hybrid_default_mode: Literal["hybrid", "dense", "lexical"] = "hybrid"
+    rrf_k: int = Field(default=60, ge=1, le=500)
+    hybrid_dense_weight: float = Field(default=1.0, ge=0.0, le=5.0)
+    hybrid_bm25_weight: float = Field(default=1.0, ge=0.0, le=5.0)
+    hybrid_candidate_multiplier: int = Field(default=3, ge=1, le=10)
+    reranker_enabled: bool = True
+    hybrid_dedup_text_overlap_threshold: float = Field(default=0.82, ge=0.1, le=1.0)
+    hybrid_dedup_temporal_overlap_ratio: float = Field(default=0.65, ge=0.1, le=1.0)
+    lexical_max_query_terms: int = Field(default=32, ge=1, le=128)
+
     def get_gemini_api_key(self) -> str | None:
         if self.gemini_api_key is None:
             return None

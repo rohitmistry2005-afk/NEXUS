@@ -46,6 +46,15 @@ class RetrievedEvidence:
     extraction_completeness: str = "COMPLETE"
     ocr_required: bool = False
     processing_warnings: list[str] = field(default_factory=list)
+    modality: str = "document"
+    retrieval_mode: str = "dense"
+    retrieval_channels: list[str] = field(default_factory=lambda: ["dense"])
+    bm25_score: float | None = None
+    dense_score: float | None = None
+    rrf_score: float | None = None
+    rerank_score: float | None = None
+    dense_rank: int | None = None
+    bm25_rank: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -86,6 +95,15 @@ class RetrievedEvidence:
             "ocr_required": self.ocr_required,
             "processing_warnings": list(self.processing_warnings),
             "qdrant_point_id": self.qdrant_point_id,
+            "modality": self.modality,
+            "retrieval_mode": self.retrieval_mode,
+            "retrieval_channels": list(self.retrieval_channels),
+            "bm25_score": self.bm25_score,
+            "dense_score": self.dense_score,
+            "rrf_score": self.rrf_score,
+            "rerank_score": self.rerank_score,
+            "dense_rank": self.dense_rank,
+            "bm25_rank": self.bm25_rank,
             "metadata": dict(self.metadata),
         }
 

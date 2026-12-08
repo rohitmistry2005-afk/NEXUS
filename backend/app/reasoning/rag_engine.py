@@ -95,6 +95,7 @@ class RAGPipelineOutcome:
     total_latency_ms: float
     warnings: list[str] = field(default_factory=list)
     abstention_reason: str | None = None
+    retrieval_mode: str = "hybrid"
     external_visual_authorized: bool = False
     visual_evidence_count: int = 0
     external_image_payload_bytes: int = 0
@@ -257,6 +258,7 @@ class RAGEngine:
         allow_external_audio_transcript_generation: bool = False,
         include_video_evidence: bool = True,
         allow_external_video_generation: bool = False,
+        retrieval_mode: str | None = None,
         top_k: int | None = None,
         correlation_id: str | None = None,
         cancel_event: threading.Event | None = None,
@@ -332,8 +334,19 @@ class RAGEngine:
         )
         visual_candidates: list[dict[str, Any]] = []
         filtered_visual_count = 0
+        eff_retrieval_mode = (
+            retrieval_mode
+            if retrieval_mode is not None
+            else (
+                self._settings.hybrid_default_mode
+                if self._settings.hybrid_retrieval_enabled
+                else "dense"
+            )
+        ).strip().lower()
+
         if (
             include_visual_evidence
+            and eff_retrieval_mode != "lexical"
             and self._settings.vision_enabled
             and hasattr(self._search, "multimodal_search")
             and getattr(self._search, "_visual_retriever", None) is not None
@@ -347,6 +360,8 @@ class RAGEngine:
                 include_text=True,
                 include_visual=True,
                 require_kb_scope=True,
+                mode=eff_retrieval_mode,  # type: ignore[arg-type]
+                min_score=self._settings.rag_min_evidence_score,
             )
             search_res = {
                 "total_results": mm_res["total_text_results"],
@@ -355,7 +370,14 @@ class RAGEngine:
                 "results": [
                     r
                     for r in mm_res["text_results"]
-                    if r.get("score", 0.0) >= self._settings.rag_min_evidence_score
+                    if (
+                        max(float(r.get("dense_score") or 0.0), float(r.get("score") or 0.0))
+                        >= self._settings.rag_min_evidence_score
+                        or (
+                            r.get("dense_score") is None
+                            and float(r.get("bm25_score") or 0.0) >= 0.15
+                        )
+                    )
                 ],
             }
             visual_candidates = [
@@ -374,6 +396,7 @@ class RAGEngine:
                 top_k=min(fetch_k, self._settings.semantic_search_max_top_k),
                 source_ids=source_ids,
                 min_score=self._settings.rag_min_evidence_score,
+                mode=eff_retrieval_mode,  # type: ignore[arg-type]
             )
         retrieval_ms = round((time.perf_counter() - ret_start) * 1000.0, 2)
         if progress_cb:
@@ -398,6 +421,7 @@ class RAGEngine:
         start_ms_gte, end_ms_lte = _extract_temporal_bounds(prepared.original_question)
         if (
             include_audio_evidence
+            and eff_retrieval_mode != "lexical"
             and self._settings.audio_enabled
             and self._audio_search is not None
         ):
@@ -425,6 +449,7 @@ class RAGEngine:
         filtered_video_count = 0
         if (
             include_video_evidence
+            and eff_retrieval_mode != "lexical"
             and self._settings.video_enabled
             and self._video_search is not None
         ):
@@ -544,6 +569,7 @@ class RAGEngine:
                 total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
                 warnings=list(dict.fromkeys(warnings + abst.limitations)),
                 abstention_reason=abst.reason_code.value,
+                retrieval_mode=eff_retrieval_mode,
             )
 
         # 5. Construct strict budgeted context (text + visual + structured + audio)
@@ -916,6 +942,7 @@ class RAGEngine:
                 total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
                 warnings=list(dict.fromkeys(warnings + abst.limitations)),
                 abstention_reason=abst.reason_code.value,
+                retrieval_mode=eff_retrieval_mode,
             )
 
         combined_ev_map = built.combined_evidence_map
@@ -1008,6 +1035,7 @@ class RAGEngine:
                 video_speech_evidence_count=len(built.video_speech_evidences),
                 video_ocr_evidence_count=len(built.video_ocr_evidences),
                 external_video_payload_bytes=video_tx_bytes,
+                retrieval_mode=eff_retrieval_mode,
             )
 
         if grounding_res.status in (
@@ -1071,6 +1099,7 @@ class RAGEngine:
                 video_speech_evidence_count=len(built.video_speech_evidences),
                 video_ocr_evidence_count=len(built.video_ocr_evidences),
                 external_video_payload_bytes=video_tx_bytes,
+                retrieval_mode=eff_retrieval_mode,
             )
 
         warnings.extend(grounding_res.warnings)
@@ -1117,6 +1146,7 @@ class RAGEngine:
             video_speech_evidence_count=len(built.video_speech_evidences),
             video_ocr_evidence_count=len(built.video_ocr_evidences),
             external_video_payload_bytes=video_tx_bytes,
+            retrieval_mode=eff_retrieval_mode,
         )
 
     def _validate_or_repair(

@@ -33,6 +33,7 @@ from backend.app.database.repositories.audio_repository import AudioRepository
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
+from backend.app.database.repositories.lexical_repository import LexicalRepository
 from backend.app.database.repositories.ocr_repository import OCRResultRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.repositories.structured_repository import StructuredRepository
@@ -697,6 +698,9 @@ class DocumentIngestionJobHandler:
                 VideoRepository().mark_prior_generations_stale(
                     session, source_id=source_id, keep_generation=target_generation
                 )
+                LexicalRepository().mark_stale_for_source(
+                    session, source_id=source_id, below_generation=target_generation
+                )
                 self._state_repo.mark_invalidated_for_source(session, source_id)
                 if stale_point_ids:
                     self._lifecycle.record_event(
@@ -897,6 +901,14 @@ class DocumentIngestionJobHandler:
                             )
                 for link in link_models:
                     session.add(link)
+
+                LexicalRepository().upsert_source_chunks(
+                    session,
+                    source_id=source_id,
+                    knowledge_base_id=kb_id,
+                    content_generation=target_generation,
+                    chunks=chunk_models,
+                )
 
                 if extraction.extraction_completeness == "OCR_REQUIRED":
                     final_source_status = SourceStatus.OCR_REQUIRED

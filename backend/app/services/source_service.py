@@ -24,6 +24,7 @@ from backend.app.database.repositories.citation_repository import CitationReposi
 from backend.app.database.repositories.content_repository import ContentRepository
 from backend.app.database.repositories.job_repository import JobRepository
 from backend.app.database.repositories.knowledge_repository import KnowledgeRepository
+from backend.app.database.repositories.lexical_repository import LexicalRepository
 from backend.app.database.repositories.lifecycle_repository import LifecycleRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.repositories.structured_repository import StructuredRepository
@@ -214,6 +215,10 @@ class SourceService:
                 idx_state.index_status = "DELETING"
                 idx_state.updated_at = datetime.now(UTC)
 
+            LexicalRepository().mark_stale_for_source(
+                session, source_id=source_id, status="DELETING"
+            )
+
             # Mark DELETING tombstone and persist outbox event before filesystem operations
             source.status = SourceStatus.DELETING.value
             source.updated_at = datetime.now(UTC)
@@ -378,6 +383,7 @@ class SourceService:
                         ):
                             self._lifecycle_repo.mark_completed(session, pending_evt)
                 self._citation_repo.purge_for_deleted_source(session, source_id)
+                LexicalRepository().delete_for_source(session, source_id)
                 self._chunk_repo.delete_for_source(session, source_id)
                 self._content_repo.delete_for_source(session, source_id)
                 self._job_repo.delete_terminal_for_source(session, source_id)

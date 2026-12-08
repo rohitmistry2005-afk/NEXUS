@@ -21,6 +21,7 @@ from backend.app.core.worker_manager import WorkerExecutionContext
 from backend.app.database.models.audio_asset import AudioAsset, AudioTranscript
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.repositories.chunk_repository import ChunkRepository
+from backend.app.database.repositories.lexical_repository import LexicalRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.repositories.vector_repository import (
     EmbeddingModelRepository,
@@ -431,6 +432,20 @@ class TextEmbeddingJobHandler:
                         if t_row is not None and t_row.status not in ("STALE", "DELETING"):
                             t_row.status = "INDEXED"
                             t_row.updated_at = now
+
+                source_chunks_all, _ = self._chunk_repo.list_by_source(
+                    session, source_id=source_id, limit=50_000
+                )
+                target_chunks = [
+                    c for c in source_chunks_all if c.content_generation == target_generation
+                ]
+                LexicalRepository().upsert_source_chunks(
+                    session,
+                    source_id=source_id,
+                    knowledge_base_id=kb_id,
+                    content_generation=target_generation,
+                    chunks=target_chunks,
+                )
 
                 self._lifecycle.record_event(
                     session,

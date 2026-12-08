@@ -19,7 +19,12 @@ from backend.app.retrieval.table_search import TableSearchService
 from backend.app.retrieval.video_search import VideoSearchService
 from backend.app.schemas.audio import AudioSearchRequest, AudioSearchResponse
 from backend.app.schemas.structured import TableSearchRequest, TableSearchResponse
-from backend.app.schemas.vector import SemanticSearchRequest, SemanticSearchResponse
+from backend.app.schemas.vector import (
+    HybridSearchRequest,
+    HybridSearchResponse,
+    SemanticSearchRequest,
+    SemanticSearchResponse,
+)
 from backend.app.schemas.video import VideoSearchRequest, VideoSearchResponse
 from backend.app.schemas.vision import (
     MultimodalSearchRequest,
@@ -45,8 +50,37 @@ def semantic_search(
         file_types=payload.file_types,
         min_score=payload.min_score,
         require_kb_scope=payload.require_kb_scope,
+        mode=payload.mode,
     )
     return SemanticSearchResponse(**res)
+
+
+@router.post("/hybrid", response_model=HybridSearchResponse)
+def hybrid_search(
+    payload: HybridSearchRequest,
+    search_service: SearchService = Depends(get_search_service),
+) -> HybridSearchResponse:
+    res = search_service.hybrid_search(
+        query=payload.query,
+        mode=payload.mode,
+        top_k=payload.top_k,
+        knowledge_base_id=str(payload.knowledge_base_id) if payload.knowledge_base_id else None,
+        source_ids=[str(sid) for sid in payload.source_ids] if payload.source_ids else None,
+        file_types=payload.file_types,
+        modalities=payload.modalities,
+        min_score=payload.min_score,
+        dense_weight=payload.dense_weight,
+        bm25_weight=payload.bm25_weight,
+        rrf_k=payload.rrf_k,
+        use_reranker=payload.use_reranker,
+        use_deduplication=payload.use_deduplication,
+        include_visual=payload.include_visual,
+        visual_top_k=payload.visual_top_k,
+        include_tables=payload.include_tables,
+        table_top_k=payload.table_top_k,
+        require_kb_scope=payload.require_kb_scope,
+    )
+    return HybridSearchResponse(**res)
 
 
 @router.post("/visual/text", response_model=VisualSearchResponse)

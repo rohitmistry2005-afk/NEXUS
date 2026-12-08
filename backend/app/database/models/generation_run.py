@@ -51,6 +51,9 @@ class GenerationRun(Base):
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model_identifier: Mapped[str | None] = mapped_column(String(128), nullable=True)
     generation_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    retrieval_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="hybrid", server_default="hybrid"
+    )
     prompt_template_version: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING", index=True)
     retrieved_candidate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

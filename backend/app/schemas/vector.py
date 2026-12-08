@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -51,6 +51,7 @@ class SemanticSearchRequest(BaseModel):
     file_types: list[str] | None = None
     min_score: float | None = Field(default=None, ge=-1.0, le=1.0)
     require_kb_scope: bool = False
+    mode: Literal["dense", "hybrid", "lexical"] = "dense"
 
 
 class SemanticSearchHitResponse(BaseModel):
@@ -83,6 +84,15 @@ class SemanticSearchHitResponse(BaseModel):
     ocr_required: bool = False
     processing_warnings: list[str] = Field(default_factory=list)
     qdrant_point_id: str
+    modality: str = "document"
+    retrieval_mode: str = "dense"
+    retrieval_channels: list[str] = Field(default_factory=lambda: ["dense"])
+    bm25_score: float | None = None
+    dense_score: float | None = None
+    rrf_score: float | None = None
+    rerank_score: float | None = None
+    dense_rank: int | None = None
+    bm25_rank: int | None = None
 
 
 class SemanticSearchResponse(BaseModel):
@@ -96,7 +106,52 @@ class SemanticSearchResponse(BaseModel):
     model_version: str
     collection_name: str
     elapsed_ms: float
+    retrieval_mode: str = "dense"
+    deduplicated_count: int = 0
     results: list[SemanticSearchHitResponse]
+
+
+class HybridSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    mode: Literal["hybrid", "dense", "lexical"] = "hybrid"
+    top_k: int = Field(default=5, ge=1, le=50)
+    knowledge_base_id: UUID | None = None
+    source_ids: list[UUID] | None = None
+    file_types: list[str] | None = None
+    modalities: list[str] | None = None
+    min_score: float | None = Field(default=None, ge=-1.0, le=1.0)
+    dense_weight: float | None = Field(default=None, ge=0.0, le=5.0)
+    bm25_weight: float | None = Field(default=None, ge=0.0, le=5.0)
+    rrf_k: int | None = Field(default=None, ge=1, le=500)
+    use_reranker: bool | None = None
+    use_deduplication: bool = True
+    include_visual: bool = False
+    visual_top_k: int = Field(default=3, ge=0, le=20)
+    include_tables: bool = False
+    table_top_k: int = Field(default=3, ge=0, le=20)
+    require_kb_scope: bool = False
+
+
+class HybridSearchResponse(BaseModel):
+    query: str
+    mode: str
+    retrieval_mode: str
+    sanitized_match_expression: str = ""
+    knowledge_base_id: UUID | None = None
+    top_k: int
+    total_results: int
+    total_candidates: int
+    dense_candidates: int
+    lexical_candidates: int
+    deduplicated_count: int
+    filtered_stale_or_orphaned: int
+    rrf_k: int
+    reranker_applied: bool
+    results: list[SemanticSearchHitResponse]
+    visual_results: list[dict[str, Any]] = Field(default_factory=list)
+    table_results: list[dict[str, Any]] = Field(default_factory=list)
+    timings_ms: dict[str, float]
+    warnings: list[str] = Field(default_factory=list)
 
 
 class VectorStatsResponse(BaseModel):
@@ -144,5 +199,6 @@ class VectorReconcileResponse(BaseModel):
     deleted_sqlite_orphans: int
     repaired_index_states: int
     visual_consistency: dict[str, Any] | None = None
+    lexical_consistency: dict[str, Any] | None = None
     repair_plan: dict[str, Any] = Field(default_factory=dict)
     checked_at_utc: str

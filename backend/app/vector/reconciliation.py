@@ -10,9 +10,14 @@ from sqlalchemy import select
 from backend.app.core.config import Settings
 from backend.app.core.logging import get_logger
 from backend.app.database.models.chunk import Chunk
+from backend.app.database.models.lexical_index import LexicalIndexState
 from backend.app.database.models.source import Source
 from backend.app.database.models.structured_data import StructuredTable
 from backend.app.database.models.visual_asset import VisualAsset
+from backend.app.database.repositories.lexical_repository import (
+    LexicalRepository,
+    infer_chunk_modality,
+)
 from backend.app.database.repositories.lifecycle_repository import LifecycleRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.repositories.vector_repository import (
@@ -373,6 +378,7 @@ class VectorReconciliationService:
                             repaired_states += 1
 
         visual_report = self.reconcile_visual(dry_run=dry_run)
+        lexical_report = self.reconcile_lexical(dry_run=dry_run)
         text_healthy = (
             (
                 len(orphan_qdrant_ids) == 0
@@ -383,7 +389,7 @@ class VectorReconciliationService:
             if dry_run
             else True
         )
-        healthy = bool(text_healthy and visual_report["healthy"])
+        healthy = bool(text_healthy and visual_report["healthy"] and lexical_report["healthy"])
 
         return {
             "healthy": healthy,
@@ -400,6 +406,7 @@ class VectorReconciliationService:
             "deleted_sqlite_orphans": deleted_sqlite_count,
             "repaired_index_states": repaired_states,
             "visual_consistency": visual_report,
+            "lexical_consistency": lexical_report,
             "repair_plan": {
                 "planned_qdrant_deletions": len(orphan_qdrant_ids),
                 "planned_sqlite_deletions": len(
@@ -409,11 +416,167 @@ class VectorReconciliationService:
                 "planned_outbox_cleanups": pending_outbox_count,
                 "planned_visual_qdrant_deletions": visual_report["orphan_qdrant_points_detected"],
                 "planned_visual_sqlite_deletions": visual_report["orphan_sqlite_refs_detected"],
+                "planned_lexical_deletions": lexical_report["orphan_or_stale_fts_detected"],
+                "planned_lexical_backfills": lexical_report["missing_active_chunks_detected"],
             },
             "checked_at_utc": datetime.now(UTC).isoformat(),
         }
+
+    def reconcile_lexical(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """Audit and optionally repair SQLite chunks <-> FTS5 chunk_fts_v1 drift."""
+        return LexicalReconciliationService(self._settings, self._db).reconcile(dry_run=dry_run)
 
     def _state_repo_model(self):
         from backend.app.database.models.embedding_model import SourceIndexState
 
         return SourceIndexState
+
+
+class LexicalReconciliationService:
+    """Detects and repairs drift between SQLite Chunks and FTS5 chunk_fts_v1."""
+
+    def __init__(self, settings: Settings, db: DatabaseManager) -> None:
+        self._settings = settings
+        self._db = db
+        self._lex_repo = LexicalRepository()
+        self._lifecycle_repo = LifecycleRepository()
+
+    def reconcile(self, *, dry_run: bool = True) -> dict[str, Any]:
+        orphan_fts_chunk_ids: set[str] = set()
+        orphan_fts_source_ids: set[str] = set()
+        missing_active_chunk_ids: set[str] = set()
+        affected_active_source_ids: set[str] = set()
+        state_mismatch_source_ids: set[str] = set()
+        deleted_orphan_rows = 0
+        backfilled_chunks = 0
+        repaired_states = 0
+        pending_outbox = 0
+        active_chunk_total = 0
+        fts_row_total = 0
+
+        with self._db.session_scope() as session:
+            active_sources = {
+                s.id: s
+                for s in session.scalars(select(Source)).all()
+                if s.status in {SourceStatus.READY.value, SourceStatus.PARTIALLY_READY.value}
+            }
+            all_chunks = list(session.scalars(select(Chunk)).all())
+            active_chunks_by_id: dict[str, Chunk] = {}
+            active_chunks_by_source: dict[str, list[Chunk]] = {}
+            for chunk in all_chunks:
+                src = active_sources.get(chunk.source_id)
+                if (
+                    src is not None
+                    and chunk.content_generation == src.content_generation
+                    and (chunk.text or "").strip()
+                ):
+                    active_chunks_by_id[chunk.id] = chunk
+                    active_chunks_by_source.setdefault(src.id, []).append(chunk)
+            active_chunk_total = len(active_chunks_by_id)
+
+            fts_rows = self._lex_repo.list_all_fts_rows(session)
+            fts_row_total = len(fts_rows)
+            seen_valid_fts: set[str] = set()
+            for cid, sid, kbid, mod, gen in fts_rows:
+                chunk = active_chunks_by_id.get(cid)
+                if (
+                    chunk is None
+                    or cid in seen_valid_fts
+                    or chunk.source_id != sid
+                    or chunk.knowledge_base_id != kbid
+                    or chunk.content_generation != gen
+                    or infer_chunk_modality(chunk) != mod
+                ):
+                    orphan_fts_chunk_ids.add(cid)
+                    if sid not in active_sources:
+                        orphan_fts_source_ids.add(sid)
+                    else:
+                        affected_active_source_ids.add(sid)
+                else:
+                    seen_valid_fts.add(cid)
+
+            for cid, chunk in active_chunks_by_id.items():
+                if cid not in seen_valid_fts:
+                    missing_active_chunk_ids.add(cid)
+                    affected_active_source_ids.add(chunk.source_id)
+
+            state_by_src = {
+                st.source_id: st for st in session.scalars(select(LexicalIndexState)).all()
+            }
+            for sid, st in state_by_src.items():
+                src = active_sources.get(sid)
+                expected_cnt = len(active_chunks_by_source.get(sid, []))
+                if (
+                    src is None
+                    or st.active_content_generation != src.content_generation
+                    or st.indexed_chunk_count != expected_cnt
+                    or st.index_status != "READY"
+                ):
+                    state_mismatch_source_ids.add(sid)
+                    if src is None:
+                        orphan_fts_source_ids.add(sid)
+                    else:
+                        affected_active_source_ids.add(sid)
+
+            for sid, chunks_for_src in active_chunks_by_source.items():
+                if chunks_for_src and sid not in state_by_src:
+                    state_mismatch_source_ids.add(sid)
+                    affected_active_source_ids.add(sid)
+
+            pending_events = [
+                e
+                for e in self._lifecycle_repo.list_pending(session, limit=200)
+                if e.event_type == LifecycleEventType.LEXICAL_DELETION_REQUESTED.value
+            ]
+            pending_outbox = len(pending_events)
+
+            if not dry_run:
+                for sid in orphan_fts_source_ids:
+                    deleted_orphan_rows += self._lex_repo.delete_for_source(session, sid)
+                    repaired_states += 1
+                for sid in affected_active_source_ids:
+                    src = active_sources.get(sid)
+                    if src is None:
+                        continue
+                    src_chunks = active_chunks_by_source.get(sid, [])
+                    count = self._lex_repo.upsert_source_chunks(
+                        session,
+                        source_id=src.id,
+                        knowledge_base_id=src.knowledge_base_id,
+                        content_generation=src.content_generation,
+                        chunks=src_chunks,
+                    )
+                    backfilled_chunks += sum(
+                        1 for c in src_chunks if c.id in missing_active_chunk_ids
+                    )
+                    if sid in state_mismatch_source_ids or count >= 0:
+                        repaired_states += 1
+                for evt in pending_events:
+                    self._lifecycle_repo.mark_completed(session, evt)
+
+        healthy = (
+            (
+                len(orphan_fts_chunk_ids) == 0
+                and len(missing_active_chunk_ids) == 0
+                and len(state_mismatch_source_ids) == 0
+                and pending_outbox == 0
+            )
+            if dry_run
+            else True
+        )
+        return {
+            "healthy": healthy,
+            "dry_run": dry_run,
+            "fts_table": "chunk_fts_v1",
+            "tokenizer": "unicode61",
+            "fts_rows_scanned": fts_row_total,
+            "active_sqlite_chunks": active_chunk_total,
+            "orphan_or_stale_fts_detected": len(orphan_fts_chunk_ids),
+            "missing_active_chunks_detected": len(missing_active_chunk_ids),
+            "state_mismatches_detected": len(state_mismatch_source_ids),
+            "pending_outbox_deletions": pending_outbox,
+            "deleted_orphan_rows": deleted_orphan_rows,
+            "backfilled_chunks": backfilled_chunks,
+            "repaired_states": repaired_states,
+            "checked_at_utc": datetime.now(UTC).isoformat(),
+        }

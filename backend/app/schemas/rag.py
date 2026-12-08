@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -104,6 +104,7 @@ class ChatRequest(BaseModel):
     allow_external_audio_transcript_generation: bool = False
     include_video_evidence: bool = True
     allow_external_video_generation: bool = False
+    retrieval_mode: Literal["hybrid", "dense", "lexical"] | None = None
     top_k: int = Field(default=5, ge=1, le=50)
 
 
@@ -118,6 +119,7 @@ class ChatResponse(BaseModel):
     answer: str
     provider: str
     generation_mode: str
+    retrieval_mode: str = "hybrid"
     model: str | None = None
     citations: list[CitationSummaryResponse] = Field(default_factory=list)
     grounding_status: str
@@ -162,6 +164,7 @@ class GenerationRunResponse(BaseModel):
     provider: str
     model_identifier: str | None = None
     generation_mode: str
+    retrieval_mode: str = "hybrid"
     prompt_template_version: str
     status: str
     retrieved_candidate_count: int

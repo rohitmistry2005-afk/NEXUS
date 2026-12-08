@@ -28,6 +28,7 @@ from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
+from backend.app.database.repositories.lexical_repository import LexicalRepository
 from backend.app.database.repositories.source_repository import SourceRepository
 from backend.app.database.repositories.vector_repository import (
     SourceIndexStateRepository,
@@ -326,6 +327,14 @@ class AudioTranscriptionJobHandler:
                                     position_order=pos,
                                 )
                             )
+
+                LexicalRepository().upsert_source_chunks(
+                    session,
+                    source_id=source_id,
+                    knowledge_base_id=kb_id,
+                    content_generation=target_generation,
+                    chunks=chunk_models,
+                )
 
                 final_status = (
                     SourceStatus.PARTIALLY_READY

@@ -160,12 +160,20 @@ def build_container(
         model_manager=model_manager,
         vector_store=vector_store,
     )
+    table_search_service = TableSearchService(
+        settings=settings,
+        db=db,
+        text_encoder=text_encoder,
+        vector_store=vector_store,
+    )
     search_service = SearchService(
         settings=settings,
         db=db,
         text_encoder=text_encoder,
         vector_store=vector_store,
         clip_encoder=clip_encoder,
+        resource_guard=resource_guard,
+        table_search_service=table_search_service,
     )
     ocr_service = OcrService(
         settings=settings,
@@ -177,12 +185,6 @@ def build_container(
     visual_service = VisualService(settings=settings, db=db)
     structured_service = StructuredService(
         settings=settings, db=db, resource_guard=resource_guard
-    )
-    table_search_service = TableSearchService(
-        settings=settings,
-        db=db,
-        text_encoder=text_encoder,
-        vector_store=vector_store,
     )
     audio_service = AudioService(
         settings=settings,

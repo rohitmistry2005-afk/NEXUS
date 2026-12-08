@@ -5,20 +5,15 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from sqlalchemy import select
-
 from backend.app.core.config import Settings
 from backend.app.core.exceptions import (
     EmbeddingModelUnavailableError,
-    EntityNotFoundError,
-    RetrievalScopeError,
     ValidationError,
 )
-from backend.app.database.models.knowledge_base import KnowledgeBase
-from backend.app.database.models.source import Source
 from backend.app.database.session import DatabaseManager
 from backend.app.ml.model_download import verify_local_embedding_model
 from backend.app.ml.text_encoder import TextEncoder
+from backend.app.retrieval.lexical_search import validate_retrieval_scope
 from backend.app.retrieval.result_hydrator import ResultHydrator
 from backend.app.vector.qdrant_store import QdrantLocalVectorStore
 
@@ -47,44 +42,13 @@ class SemanticRetriever:
         source_ids: list[str] | None,
         require_kb_scope: bool,
     ) -> set[str] | None:
-        if require_kb_scope and not knowledge_base_id:
-            raise RetrievalScopeError(
-                "knowledge_base_id is required for scoped retrieval and RAG.",
-                details={"require_kb_scope": True},
-            )
-
-        clean_source_ids = [s for s in (source_ids or []) if s]
-        with self._db.session_scope() as session:
-            if knowledge_base_id is not None:
-                kb = session.get(KnowledgeBase, knowledge_base_id)
-                if kb is None:
-                    raise EntityNotFoundError(
-                        f"Knowledge base '{knowledge_base_id}' not found.",
-                        details={"knowledge_base_id": knowledge_base_id},
-                    )
-            if clean_source_ids:
-                rows = list(
-                    session.scalars(select(Source).where(Source.id.in_(clean_source_ids))).all()
-                )
-                row_map = {r.id: r for r in rows}
-                missing = [sid for sid in clean_source_ids if sid not in row_map]
-                if missing:
-                    raise RetrievalScopeError(
-                        "One or more source_ids do not exist.",
-                        details={"missing_source_ids": missing},
-                    )
-                if knowledge_base_id is not None:
-                    foreign = [r.id for r in rows if r.knowledge_base_id != knowledge_base_id]
-                    if foreign:
-                        raise RetrievalScopeError(
-                            "source_ids contain sources outside the selected knowledge base.",
-                            details={
-                                "knowledge_base_id": knowledge_base_id,
-                                "foreign_source_ids": foreign,
-                            },
-                        )
-                return set(clean_source_ids)
-        return None
+        return validate_retrieval_scope(
+            self._db,
+            knowledge_base_id=knowledge_base_id,
+            source_ids=source_ids,
+            require_kb_scope=require_kb_scope,
+            scope_label="semantic retrieval and RAG",
+        )
 
     def search(
         self,

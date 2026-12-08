@@ -103,6 +103,7 @@ class GenerationManager:
         allow_external_audio_transcript_generation: bool = False,
         include_video_evidence: bool = True,
         allow_external_video_generation: bool = False,
+        retrieval_mode: str | None = None,
         top_k: int | None = None,
         correlation_id: str | None = None,
         external_cancel_event: threading.Event | None = None,
@@ -111,6 +112,18 @@ class GenerationManager:
         """Run bounded grounded RAG turn with idempotent persistence & cancellation support."""
         req_id = (request_id or str(uuid.uuid4())).strip()
         requested_provider = (provider or self._settings.generation_provider).strip().lower()
+        effective_retrieval_mode = (
+            (
+                retrieval_mode
+                or (
+                    self._settings.hybrid_default_mode
+                    if self._settings.hybrid_retrieval_enabled
+                    else "dense"
+                )
+            )
+            .strip()
+            .lower()
+        )
         # Validate provider key up front cleanly
         self._providers.get(requested_provider)
 
@@ -210,6 +223,7 @@ class GenerationManager:
                     generation_mode=(
                         "grounded_llm" if requested_provider == "gemini" else "extractive"
                     ),
+                    retrieval_mode=effective_retrieval_mode,
                     prompt_template_version="rag-grounded-v1.0",
                     status="PENDING",
                     external_transmission_authorized=bool(
@@ -264,6 +278,7 @@ class GenerationManager:
                 ),
                 include_video_evidence=include_video_evidence,
                 allow_external_video_generation=allow_external_video_generation,
+                retrieval_mode=effective_retrieval_mode,
                 top_k=top_k,
                 correlation_id=correlation_id,
                 cancel_event=cancel_ev,
@@ -369,6 +384,7 @@ class GenerationManager:
                 run_row.provider = outcome.provider
                 run_row.model_identifier = outcome.model_identifier
                 run_row.generation_mode = outcome.generation_mode
+                run_row.retrieval_mode = outcome.retrieval_mode
                 run_row.status = outcome.status
                 run_row.retrieved_candidate_count = outcome.retrieved_candidate_count
                 run_row.selected_evidence_count = outcome.selected_evidence_count
@@ -519,6 +535,7 @@ class GenerationManager:
             "answer": outcome.answer,
             "provider": outcome.provider,
             "generation_mode": outcome.generation_mode,
+            "retrieval_mode": outcome.retrieval_mode,
             "model": outcome.model_identifier,
             "citations": persisted_citations,
             "grounding_status": outcome.grounding_status,
@@ -576,6 +593,7 @@ class GenerationManager:
             "answer": msg.content if msg else "",
             "provider": run.provider,
             "generation_mode": run.generation_mode,
+            "retrieval_mode": getattr(run, "retrieval_mode", "hybrid"),
             "model": run.model_identifier,
             "citations": [
                 {
@@ -908,22 +926,27 @@ class GenerationManager:
                     f"Cited chunk in '{ev.get('source_filename')}' changed or was removed "
                     "during generation."
                 )
-            idx_state = session.query(SourceIndexState).filter_by(source_id=src.id).first()
-            if idx_state is not None and idx_state.active_content_generation != int(
-                ev["content_generation"]
-            ):
-                return f"Vector index generation for '{ev.get('source_filename')}' became stale."
-            vref = (
-                session.query(VectorReference)
-                .filter_by(
-                    chunk_id=chk.id,
-                    content_generation=int(ev["content_generation"]),
-                    index_status="PUBLISHED",
+            if ev.get("qdrant_point_id"):
+                idx_state = session.query(SourceIndexState).filter_by(source_id=src.id).first()
+                if idx_state is not None and idx_state.active_content_generation != int(
+                    ev["content_generation"]
+                ):
+                    return (
+                        f"Vector index generation for '{ev.get('source_filename')}' became stale."
+                    )
+                vref = (
+                    session.query(VectorReference)
+                    .filter_by(
+                        chunk_id=chk.id,
+                        content_generation=int(ev["content_generation"]),
+                        index_status="PUBLISHED",
+                    )
+                    .first()
                 )
-                .first()
-            )
-            if vref is None:
-                return f"Published vector reference for '{ev.get('source_filename')}' disappeared."
+                if vref is None:
+                    return (
+                        f"Published vector reference for '{ev.get('source_filename')}' disappeared."
+                    )
         return None
 
     def _build_privacy_safe_history(
@@ -1191,6 +1214,7 @@ class GenerationManager:
                 "provider": run.provider,
                 "model_identifier": run.model_identifier,
                 "generation_mode": run.generation_mode,
+                "retrieval_mode": getattr(run, "retrieval_mode", "hybrid"),
                 "prompt_template_version": run.prompt_template_version,
                 "status": run.status,
                 "retrieved_candidate_count": run.retrieved_candidate_count,
