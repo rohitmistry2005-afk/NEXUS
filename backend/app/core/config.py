@@ -308,6 +308,13 @@ class Settings(BaseSettings):
     routing_confidence_threshold: float = Field(default=0.55, ge=0.05, le=0.99)
     routing_resource_fallback_enabled: bool = True
 
+    # Phase 12 Knowledge Graph Engine settings
+    knowledge_graph_enabled: bool = True
+    kg_max_hops: int = Field(default=2, ge=1, le=3)
+    kg_max_nodes_per_query: int = Field(default=50, ge=5, le=250)
+    kg_max_edges_per_query: int = Field(default=100, ge=5, le=500)
+    kg_max_relations_per_chunk: int = Field(default=25, ge=1, le=100)
+
     def get_gemini_api_key(self) -> str | None:
         if self.gemini_api_key is None:
             return None

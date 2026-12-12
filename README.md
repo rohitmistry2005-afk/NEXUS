@@ -23,8 +23,9 @@ NEXUS is a local-first, resource-aware AI/ML knowledge intelligence engine built
 - **Phase 9**: Video Intelligence Engine (Complete — `.mp4`/`.mov`/`.mkv`/`.webm`, Adaptive Frame Sampling & dHash Dedup, Bounded Frame OCR, CLIP `VIDEO_KEYFRAME`, Speech Tracks, Temporal Coordination & `[F#]`/`[S#]`/`[O#]` RAG)
 - **Phase 10**: Hybrid Retrieval Engine (Complete — SQLite FTS5 `chunk_fts_v1` BM25, Zero-ML Lexical Mode, `reciprocal_rank_fusion`, CPU `LightweightReranker`, `ModalityAwareDeduplicator`, `POST /api/v1/search/hybrid`, & Lexical Drift Reconciliation)
 - **Phase 11**: ML Classification & Intelligent Routing Engine (Complete — Zero-Neural `IntentClassifier` (`nexus-intent-clf-v1`), `QueryFeatureExtractor`, `ComplexityEstimator`, KB-Inventory & `ResourceGuard`-Aware `IntelligentQueryRouter`, `POST /api/v1/routing/analyze`, & `routing_decisions` Telemetry)
+- **Phase 12**: Knowledge Graph Engine (Complete — Zero-Neural `EntityExtractor` & `RelationExtractor`, SQLite `kg_*` Schema, Bounded Multi-Hop BFS `GraphTraversalEngine`, `/api/v1/graph/*`, `GraphReconciliationService`, & Graph-Augmented RAG)
 
-Phases 12+ (knowledge graphs, advanced multimodal reasoning, and frontend) remain deferred and are not installed.
+Phases 13+ (multimodal reasoning & cross-modal verification, expanded optimization, and frontend) remain deferred and are not installed.
 
 ## Key Technical Specifications
 
@@ -42,6 +43,7 @@ Phases 12+ (knowledge graphs, advanced multimodal reasoning, and frontend) remai
 | Retrieval Hardening (Phase 4.1) | No silent truncation, `require_kb_scope=True`, offset scan, warmup | `ResultHydrator` + `ResourceGuard` |
 | Hybrid Retrieval & Reranking (Phase 10) | `chunk_fts_v1` (`unicode61`) BM25 + Qdrant dense, RRF (`k=60`), CPU rerank, modality-aware dedup, `retrieval_mode="hybrid"\|"dense"\|"lexical"` | `LexicalSearchService`, `HybridSearchService`, `LightweightReranker`, `ModalityAwareDeduplicator` |
 | ML Classification & Routing (Phase 11) | Zero-neural `nexus-intent-clf-v1` (8 intents, 3 complexity tiers, `< 1 ms` P50), `ResourceGuard` pressure degradation (`LEXICAL_ONLY`), `mode="auto"` | `IntentClassifier`, `QueryFeatureExtractor`, `ComplexityEstimator`, `IntelligentQueryRouter` |
+| Knowledge Graph Engine (Phase 12) | 9 entity / 9 relation types, alias merging, SQLite `kg_*` schema, bounded BFS (`max_hops <= 3`), `2-hop P50=22.707 ms`, `0` neural loads | `EntityExtractor`, `RelationExtractor`, `GraphBuilder`, `GraphTraversalEngine`, `GraphSearchService` |
 | Generation & Privacy (Phase 5–9) | Local extractive/`visual_retrieval`/`structured_analysis`/`audio_transcript_retrieval`/`video_evidence_retrieval`; opt-in Gemini | `LocalExtractiveProvider` / `google-genai` |
 | Budget Allocation | Current approved budget `3.0 GB` (project max `10.0 GB`) | `ResourceGuard` + `StorageManager` |
 
@@ -70,7 +72,7 @@ Phases 12+ (knowledge graphs, advanced multimodal reasoning, and frontend) remai
 ## Database Migrations & Startup
 
 ```powershell
-# Apply Alembic migrations (through 0015_ml_routing_schema)
+# Apply Alembic migrations (through 0016_knowledge_graph_schema)
 .\.venv\Scripts\python.exe -m alembic upgrade head
 
 # Start localhost-only backend
@@ -107,9 +109,11 @@ Swagger / OpenAPI documentation: `http://127.0.0.1:8000/docs`.
 .\.venv\Scripts\python.exe scripts/verify_video_rag.py
 .\.venv\Scripts\python.exe scripts/verify_hybrid_search.py
 .\.venv\Scripts\python.exe scripts/verify_routing.py
+.\.venv\Scripts\python.exe scripts/verify_knowledge_graph.py
 .\.venv\Scripts\python.exe scripts/evaluate_rag.py
 .\.venv\Scripts\python.exe scripts/evaluate_hybrid_retrieval.py
 .\.venv\Scripts\python.exe scripts/evaluate_routing.py
+.\.venv\Scripts\python.exe scripts/evaluate_knowledge_graph.py
 .\.venv\Scripts\python.exe scripts/evaluate_ocr.py
 .\.venv\Scripts\python.exe scripts/evaluate_visual_retrieval.py
 .\.venv\Scripts\python.exe scripts/evaluate_numerical_reasoning.py
@@ -125,15 +129,16 @@ Swagger / OpenAPI documentation: `http://127.0.0.1:8000/docs`.
 .\.venv\Scripts\python.exe scripts/benchmark_video.py
 .\.venv\Scripts\python.exe scripts/benchmark_hybrid_retrieval.py
 .\.venv\Scripts\python.exe scripts/benchmark_routing.py
+.\.venv\Scripts\python.exe scripts/benchmark_knowledge_graph.py
 .\.venv\Scripts\python.exe scripts/check_environment.py
 ```
 
 ## Documentation Index
 
-- [Architecture](docs/ARCHITECTURE.md) | [RAG Architecture](docs/RAG_ARCHITECTURE.md) | [Hybrid Retrieval](docs/HYBRID_RETRIEVAL_ARCHITECTURE.md) | [ML Routing](docs/ML_ROUTING_ARCHITECTURE.md) | [OCR Architecture](docs/OCR_ARCHITECTURE.md) | [Visual Retrieval](docs/VISUAL_RETRIEVAL_ARCHITECTURE.md) | [Structured Data](docs/STRUCTURED_DATA_ARCHITECTURE.md) | [Audio Processing](docs/AUDIO_PROCESSING_ARCHITECTURE.md) | [Audio Retrieval](docs/AUDIO_RETRIEVAL_ARCHITECTURE.md) | [Audio RAG](docs/AUDIO_RAG_ARCHITECTURE.md) | [Video Processing](docs/VIDEO_PROCESSING_ARCHITECTURE.md) | [Video Retrieval](docs/VIDEO_RETRIEVAL_ARCHITECTURE.md) | [Video RAG](docs/VIDEO_RAG_ARCHITECTURE.md) | [Multimodal RAG](docs/MULTIMODAL_RAG_ARCHITECTURE.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
+- [Architecture](docs/ARCHITECTURE.md) | [RAG Architecture](docs/RAG_ARCHITECTURE.md) | [Hybrid Retrieval](docs/HYBRID_RETRIEVAL_ARCHITECTURE.md) | [ML Routing](docs/ML_ROUTING_ARCHITECTURE.md) | [Knowledge Graph](docs/KNOWLEDGE_GRAPH_ARCHITECTURE.md) | [OCR Architecture](docs/OCR_ARCHITECTURE.md) | [Visual Retrieval](docs/VISUAL_RETRIEVAL_ARCHITECTURE.md) | [Structured Data](docs/STRUCTURED_DATA_ARCHITECTURE.md) | [Audio Processing](docs/AUDIO_PROCESSING_ARCHITECTURE.md) | [Audio Retrieval](docs/AUDIO_RETRIEVAL_ARCHITECTURE.md) | [Audio RAG](docs/AUDIO_RAG_ARCHITECTURE.md) | [Video Processing](docs/VIDEO_PROCESSING_ARCHITECTURE.md) | [Video Retrieval](docs/VIDEO_RETRIEVAL_ARCHITECTURE.md) | [Video RAG](docs/VIDEO_RAG_ARCHITECTURE.md) | [Multimodal RAG](docs/MULTIMODAL_RAG_ARCHITECTURE.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
 - [API Reference](docs/API_REFERENCE.md) | [Provider Policy](docs/GENERATION_PROVIDER_POLICY.md) | [Privacy Policy](docs/PRIVACY_POLICY.md) | [Audio Privacy Policy](docs/AUDIO_PRIVACY_POLICY.md) | [Video Privacy Policy](docs/VIDEO_PRIVACY_POLICY.md) | [Media Timeline Policy](docs/MEDIA_TIMELINE_POLICY.md) | [Speech Recognition Policy](docs/SPEECH_RECOGNITION_POLICY.md) | [Numerical Reasoning Policy](docs/NUMERICAL_REASONING_POLICY.md)
 - [Model Registry](docs/MODEL_REGISTRY.md) | [Vector Index Policy](docs/VECTOR_INDEX_POLICY.md) | [Resource Policy](docs/RESOURCE_POLICY.md) | [Roadmap](docs/ROADMAP.md) | [Implementation Report](docs/IMPLEMENTATION_REPORT.md)
-- Phase Reports: [4.1 Hardening](docs/PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md) | [5 RAG Report](docs/PHASE_5_RAG_REPORT.md) | [5.1 Hardening](docs/PHASE_5_1_RAG_HARDENING_REPORT.md) | [6 Visual Intelligence](docs/PHASE_6_VISUAL_INTELLIGENCE_REPORT.md) | [6.1 Visual Hardening](docs/PHASE_6_1_VISUAL_HARDENING_REPORT.md) | [7 Structured](docs/PHASE_7_STRUCTURED_INTELLIGENCE_REPORT.md) | [7.1 Hardening](docs/PHASE_7_1_STRUCTURED_HARDENING_REPORT.md) | [8 Audio Intelligence](docs/PHASE_8_AUDIO_INTELLIGENCE_REPORT.md) | [8.1 Audio Hardening](docs/PHASE_8_1_AUDIO_HARDENING_REPORT.md) | [9 Video Intelligence](docs/PHASE_9_VIDEO_INTELLIGENCE_REPORT.md) | [10 Hybrid Retrieval](docs/PHASE_10_HYBRID_RETRIEVAL_REPORT.md) | [11 ML Routing](docs/PHASE_11_ML_ROUTING_REPORT.md)
+- Phase Reports: [4.1 Hardening](docs/PHASE_4_1_RETRIEVAL_HARDENING_REPORT.md) | [5 RAG Report](docs/PHASE_5_RAG_REPORT.md) | [5.1 Hardening](docs/PHASE_5_1_RAG_HARDENING_REPORT.md) | [6 Visual Intelligence](docs/PHASE_6_VISUAL_INTELLIGENCE_REPORT.md) | [6.1 Visual Hardening](docs/PHASE_6_1_VISUAL_HARDENING_REPORT.md) | [7 Structured](docs/PHASE_7_STRUCTURED_INTELLIGENCE_REPORT.md) | [7.1 Hardening](docs/PHASE_7_1_STRUCTURED_HARDENING_REPORT.md) | [8 Audio Intelligence](docs/PHASE_8_AUDIO_INTELLIGENCE_REPORT.md) | [8.1 Audio Hardening](docs/PHASE_8_1_AUDIO_HARDENING_REPORT.md) | [9 Video Intelligence](docs/PHASE_9_VIDEO_INTELLIGENCE_REPORT.md) | [10 Hybrid Retrieval](docs/PHASE_10_HYBRID_RETRIEVAL_REPORT.md) | [11 ML Routing](docs/PHASE_11_ML_ROUTING_REPORT.md) | [12 Knowledge Graph](docs/PHASE_12_KNOWLEDGE_GRAPH_REPORT.md)
 
 ## Known Limitations
 

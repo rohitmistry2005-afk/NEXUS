@@ -33,6 +33,7 @@ from backend.app.database.repositories.audio_repository import AudioRepository
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
+from backend.app.database.repositories.graph_repository import GraphRepository
 from backend.app.database.repositories.lexical_repository import LexicalRepository
 from backend.app.database.repositories.ocr_repository import OCRResultRepository
 from backend.app.database.repositories.source_repository import SourceRepository
@@ -44,6 +45,7 @@ from backend.app.database.repositories.vector_repository import (
 from backend.app.database.repositories.video_repository import VideoRepository
 from backend.app.database.repositories.visual_repository import VisualAssetRepository
 from backend.app.database.session import DatabaseManager
+from backend.app.graph.graph_builder import GraphBuilder
 from backend.app.ingestion.chunking import TokenAwareChunker
 from backend.app.ingestion.contracts import (
     ExtractedContentUnit,
@@ -701,6 +703,9 @@ class DocumentIngestionJobHandler:
                 LexicalRepository().mark_stale_for_source(
                     session, source_id=source_id, below_generation=target_generation
                 )
+                GraphRepository().prune_below_generation(
+                    session, source_id=source_id, keep_generation=target_generation
+                )
                 self._state_repo.mark_invalidated_for_source(session, source_id)
                 if stale_point_ids:
                     self._lifecycle.record_event(
@@ -903,6 +908,13 @@ class DocumentIngestionJobHandler:
                     session.add(link)
 
                 LexicalRepository().upsert_source_chunks(
+                    session,
+                    source_id=source_id,
+                    knowledge_base_id=kb_id,
+                    content_generation=target_generation,
+                    chunks=chunk_models,
+                )
+                GraphBuilder(self._settings).index_source_chunks(
                     session,
                     source_id=source_id,
                     knowledge_base_id=kb_id,

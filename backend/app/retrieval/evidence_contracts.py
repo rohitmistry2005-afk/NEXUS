@@ -55,6 +55,9 @@ class RetrievedEvidence:
     rerank_score: float | None = None
     dense_rank: int | None = None
     bm25_rank: int | None = None
+    graph_hops: int | None = None
+    graph_path: list[str] = field(default_factory=list)
+    matched_entities: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -104,6 +107,9 @@ class RetrievedEvidence:
             "rerank_score": self.rerank_score,
             "dense_rank": self.dense_rank,
             "bm25_rank": self.bm25_rank,
+            "graph_hops": self.graph_hops,
+            "graph_path": list(self.graph_path),
+            "matched_entities": list(self.matched_entities),
             "metadata": dict(self.metadata),
         }
 

@@ -39,6 +39,7 @@ from backend.app.database.repositories.generation_repository import GenerationRe
 from backend.app.database.repositories.knowledge_repository import KnowledgeRepository
 from backend.app.database.repositories.message_repository import MessageRepository
 from backend.app.database.session import DatabaseManager
+from backend.app.graph.graph_search import GraphSearchService
 from backend.app.ml.model_download import verify_local_embedding_model
 from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.registry import GenerationProviderRegistry
@@ -66,6 +67,7 @@ class GenerationManager:
         audio_search_service: AudioSearchService | None = None,
         video_search_service: VideoSearchService | None = None,
         query_router: IntelligentQueryRouter | None = None,
+        graph_search_service: GraphSearchService | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -85,6 +87,7 @@ class GenerationManager:
             audio_search_service=audio_search_service,
             video_search_service=video_search_service,
             query_router=query_router,
+            graph_search_service=graph_search_service,
         )
         self._active_lock = threading.Lock()
         self._active_cancels: dict[str, tuple[str, threading.Event]] = {}
@@ -107,6 +110,7 @@ class GenerationManager:
         allow_external_audio_transcript_generation: bool = False,
         include_video_evidence: bool = True,
         allow_external_video_generation: bool = False,
+        include_graph_evidence: bool = True,
         retrieval_mode: str | None = None,
         top_k: int | None = None,
         correlation_id: str | None = None,
@@ -280,6 +284,7 @@ class GenerationManager:
                 ),
                 include_video_evidence=include_video_evidence,
                 allow_external_video_generation=allow_external_video_generation,
+                include_graph_evidence=include_graph_evidence,
                 retrieval_mode=retrieval_mode,
                 top_k=top_k,
                 correlation_id=correlation_id,

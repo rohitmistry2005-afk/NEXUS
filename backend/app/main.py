@@ -46,6 +46,7 @@ from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
 from backend.app.services.generation_manager import GenerationManager
+from backend.app.services.graph_service import GraphService
 from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
@@ -87,6 +88,7 @@ class AppContainer:
     index_service: IndexService
     search_service: SearchService
     query_router: IntelligentQueryRouter
+    graph_service: GraphService
     job_service: JobService
     system_service: SystemService
     ocr_service: OcrService
@@ -174,6 +176,7 @@ def build_container(
         resource_guard=resource_guard,
     )
     query_router.warmup()
+    graph_service = GraphService(settings=settings, db=db)
     search_service = SearchService(
         settings=settings,
         db=db,
@@ -244,6 +247,7 @@ def build_container(
         audio_search_service=audio_search_service,
         video_search_service=video_search_service,
         query_router=query_router,
+        graph_search_service=graph_service.search_service,
     )
     return AppContainer(
         settings=settings,
@@ -266,6 +270,7 @@ def build_container(
         index_service=index_service,
         search_service=search_service,
         query_router=query_router,
+        graph_service=graph_service,
         job_service=job_service,
         system_service=system_service,
         ocr_service=ocr_service,

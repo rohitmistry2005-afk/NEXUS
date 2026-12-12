@@ -13,6 +13,12 @@ from backend.app.database.models.embedding_model import (
 from backend.app.database.models.generation_run import GenerationEvidence, GenerationRun
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.models.knowledge_base import KnowledgeBase
+from backend.app.database.models.knowledge_graph import (
+    KGEntity,
+    KGEntityMention,
+    KGRelation,
+    KGRelationEvidence,
+)
 from backend.app.database.models.lexical_index import LexicalIndexState
 from backend.app.database.models.lifecycle_event import LifecycleEvent
 from backend.app.database.models.message import Message
@@ -65,4 +71,8 @@ __all__ = [
     "VideoAsset",
     "VideoFrame",
     "RoutingDecisionRecord",
+    "KGEntity",
+    "KGEntityMention",
+    "KGRelation",
+    "KGRelationEvidence",
 ]

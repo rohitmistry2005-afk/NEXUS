@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.app.core.exceptions import EntityNotFoundError, ServiceConflictError
 from backend.app.core.storage_manager import StorageManager
 from backend.app.database.models.knowledge_base import KnowledgeBase
+from backend.app.database.repositories.graph_repository import GraphRepository
 from backend.app.database.repositories.job_repository import JobRepository
 from backend.app.database.repositories.knowledge_repository import KnowledgeRepository
 from backend.app.database.repositories.lexical_repository import LexicalRepository
@@ -133,6 +134,7 @@ class KnowledgeService:
             if kb is None:
                 return
             self._job_repo.delete_terminal_for_kb(session, kb_id)
+            GraphRepository().delete_for_knowledge_base(session, kb_id)
             LexicalRepository().delete_for_knowledge_base(session, kb_id)
             if self._storage is None:
                 sources, _ = self._source_repo.list_paginated(

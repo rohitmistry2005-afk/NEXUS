@@ -28,6 +28,7 @@ from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
+from backend.app.database.repositories.graph_repository import GraphRepository
 from backend.app.database.repositories.lexical_repository import LexicalRepository
 from backend.app.database.repositories.ocr_repository import OCRResultRepository
 from backend.app.database.repositories.source_repository import SourceRepository
@@ -37,6 +38,7 @@ from backend.app.database.repositories.vector_repository import (
 )
 from backend.app.database.repositories.visual_repository import VisualAssetRepository
 from backend.app.database.session import DatabaseManager
+from backend.app.graph.graph_builder import GraphBuilder
 from backend.app.ingestion.chunking import TokenAwareChunker
 from backend.app.ingestion.contracts import (
     ExtractedContentUnit,
@@ -396,6 +398,9 @@ class DocumentOcrJobHandler:
                 LexicalRepository().mark_stale_for_source(
                     session, source_id=source_id, below_generation=new_generation
                 )
+                GraphRepository().prune_below_generation(
+                    session, source_id=source_id, keep_generation=new_generation
+                )
                 created_asset_id: str | None = None
                 if standalone_bytes is not None:
                     visual_mgr.invalidate_previous_generation(
@@ -478,6 +483,13 @@ class DocumentOcrJobHandler:
                             )
 
                 LexicalRepository().upsert_source_chunks(
+                    session,
+                    source_id=source_id,
+                    knowledge_base_id=kb_id,
+                    content_generation=new_generation,
+                    chunks=chunk_models,
+                )
+                GraphBuilder(self._settings).index_source_chunks(
                     session,
                     source_id=source_id,
                     knowledge_base_id=kb_id,

@@ -104,6 +104,7 @@ class ChatRequest(BaseModel):
     allow_external_audio_transcript_generation: bool = False
     include_video_evidence: bool = True
     allow_external_video_generation: bool = False
+    include_graph_evidence: bool = True
     retrieval_mode: Literal["auto", "hybrid", "dense", "lexical"] | None = None
     top_k: int = Field(default=5, ge=1, le=50)
 

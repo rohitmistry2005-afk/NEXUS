@@ -1,4 +1,4 @@
-# NEXUS Database Schema (Phases 2–11)
+# NEXUS Database Schema (Phases 2–12)
 
 ## Engine & Migrations
 
@@ -69,3 +69,10 @@ erDiagram
 
 33. **`routing_decisions`**: Stores privacy-safe routing telemetry without raw query strings (`id` PK, `knowledge_base_id`, `generation_run_id`, `predicted_intent`, `chosen_strategy`, `effective_retrieval_mode`, `confidence`, `complexity`, `target_modalities_json`, `low_confidence_fallback`, `override_applied`, `resource_degraded`, `degradation_reason`, `inventory_adjusted`, `classifier_version`, `routing_latency_ms`, `feature_summary_json`, `created_at`).
 - Extends `generation_runs` with nullable telemetry columns `routed_intent`, `routed_strategy`, `routing_confidence`, `routing_complexity`, and non-null `routing_resource_degraded` (`server_default='0'`).
+
+## Phase 12 Knowledge Graph Schema (Migration `0016_knowledge_graph_schema`, `37` Non-Shadow Tables / `42` Total SQLite Tables)
+
+34. **`kg_entities`**: Canonicalized KB-scoped nodes (`id` PK, `knowledge_base_id` FK CASCADE, `canonical_name`, `normalized_key`, `entity_type`, `aliases_json`, `mention_count`, `first_seen_at`, `updated_at`, unique on `(knowledge_base_id, normalized_key, entity_type)`).
+35. **`kg_entity_mentions`**: Chunk-level mention provenance (`id` PK, `knowledge_base_id`, `entity_id` FK CASCADE, `source_id` FK CASCADE, `chunk_id` FK CASCADE, `content_generation`, `modality`, `surface_form`, `char_start`, `char_end`, `confidence`, `metadata_json`, `created_at`).
+36. **`kg_relations`**: Directed typed relationships (`id` PK, `knowledge_base_id`, `source_entity_id` FK CASCADE, `target_entity_id` FK CASCADE, `relation_type`, `confidence`, `evidence_count`, `created_at`, `updated_at`, unique on `(knowledge_base_id, source_entity_id, target_entity_id, relation_type)`).
+37. **`kg_relation_evidence`**: Grounded edge provenance linking each `kg_relations` row back to active chunks (`id` PK, `knowledge_base_id`, `relation_id` FK CASCADE, `source_id` FK CASCADE, `chunk_id` FK CASCADE, `content_generation`, `modality`, `evidence_snippet`, `confidence`, `created_at`).

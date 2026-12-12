@@ -14,6 +14,7 @@ from backend.app.database.models.lexical_index import LexicalIndexState
 from backend.app.database.models.source import Source
 from backend.app.database.models.structured_data import StructuredTable
 from backend.app.database.models.visual_asset import VisualAsset
+from backend.app.database.repositories.graph_repository import GraphRepository
 from backend.app.database.repositories.lexical_repository import (
     LexicalRepository,
     infer_chunk_modality,
@@ -379,6 +380,7 @@ class VectorReconciliationService:
 
         visual_report = self.reconcile_visual(dry_run=dry_run)
         lexical_report = self.reconcile_lexical(dry_run=dry_run)
+        graph_report = self.reconcile_graph(dry_run=dry_run)
         text_healthy = (
             (
                 len(orphan_qdrant_ids) == 0
@@ -389,7 +391,12 @@ class VectorReconciliationService:
             if dry_run
             else True
         )
-        healthy = bool(text_healthy and visual_report["healthy"] and lexical_report["healthy"])
+        healthy = bool(
+            text_healthy
+            and visual_report["healthy"]
+            and lexical_report["healthy"]
+            and graph_report["healthy"]
+        )
 
         return {
             "healthy": healthy,
@@ -407,6 +414,7 @@ class VectorReconciliationService:
             "repaired_index_states": repaired_states,
             "visual_consistency": visual_report,
             "lexical_consistency": lexical_report,
+            "graph_consistency": graph_report,
             "repair_plan": {
                 "planned_qdrant_deletions": len(orphan_qdrant_ids),
                 "planned_sqlite_deletions": len(
@@ -418,6 +426,12 @@ class VectorReconciliationService:
                 "planned_visual_sqlite_deletions": visual_report["orphan_sqlite_refs_detected"],
                 "planned_lexical_deletions": lexical_report["orphan_or_stale_fts_detected"],
                 "planned_lexical_backfills": lexical_report["missing_active_chunks_detected"],
+                "planned_graph_deletions": (
+                    graph_report["stale_mentions_detected"]
+                    + graph_report["stale_relation_evidence_detected"]
+                    + graph_report["orphan_relations_detected"]
+                    + graph_report["orphan_entities_detected"]
+                ),
             },
             "checked_at_utc": datetime.now(UTC).isoformat(),
         }
@@ -425,6 +439,10 @@ class VectorReconciliationService:
     def reconcile_lexical(self, *, dry_run: bool = False) -> dict[str, Any]:
         """Audit and optionally repair SQLite chunks <-> FTS5 chunk_fts_v1 drift."""
         return LexicalReconciliationService(self._settings, self._db).reconcile(dry_run=dry_run)
+
+    def reconcile_graph(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """Audit and optionally repair SQLite Knowledge Graph stale/orphan entries."""
+        return GraphReconciliationService(self._settings, self._db).reconcile(dry_run=dry_run)
 
     def _state_repo_model(self):
         from backend.app.database.models.embedding_model import SourceIndexState
@@ -580,3 +598,16 @@ class LexicalReconciliationService:
             "repaired_states": repaired_states,
             "checked_at_utc": datetime.now(UTC).isoformat(),
         }
+
+
+class GraphReconciliationService:
+    """Detects and repairs stale mentions and orphan entities/relations in SQLite KG."""
+
+    def __init__(self, settings: Settings, db: DatabaseManager) -> None:
+        self._settings = settings
+        self._db = db
+        self._repo = GraphRepository()
+
+    def reconcile(self, *, dry_run: bool = True) -> dict[str, Any]:
+        with self._db.session_scope() as session:
+            return self._repo.audit_and_repair_orphans(session, dry_run=dry_run)

@@ -12,6 +12,7 @@ from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
 from backend.app.services.generation_manager import GenerationManager
+from backend.app.services.graph_service import GraphService
 from backend.app.services.index_service import IndexService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
@@ -99,3 +100,7 @@ def get_video_search_service(request: Request) -> VideoSearchService:
 
 def get_query_router(request: Request) -> IntelligentQueryRouter:
     return request.app.state.container.query_router
+
+
+def get_graph_service(request: Request) -> GraphService:
+    return request.app.state.container.graph_service

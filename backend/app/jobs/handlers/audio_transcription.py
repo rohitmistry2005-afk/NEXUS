@@ -35,6 +35,7 @@ from backend.app.database.repositories.vector_repository import (
     VectorReferenceRepository,
 )
 from backend.app.database.session import DatabaseManager
+from backend.app.graph.graph_builder import GraphBuilder
 from backend.app.ingestion.chunking import TokenAwareChunker
 from backend.app.ingestion.contracts import SourceStatus, validate_source_transition
 from backend.app.ingestion.lifecycle import (
@@ -329,6 +330,13 @@ class AudioTranscriptionJobHandler:
                             )
 
                 LexicalRepository().upsert_source_chunks(
+                    session,
+                    source_id=source_id,
+                    knowledge_base_id=kb_id,
+                    content_generation=target_generation,
+                    chunks=chunk_models,
+                )
+                GraphBuilder(self._settings).index_source_chunks(
                     session,
                     source_id=source_id,
                     knowledge_base_id=kb_id,

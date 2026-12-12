@@ -22,6 +22,7 @@ from backend.app.database.repositories.audio_repository import AudioRepository
 from backend.app.database.repositories.chunk_repository import ChunkRepository
 from backend.app.database.repositories.citation_repository import CitationRepository
 from backend.app.database.repositories.content_repository import ContentRepository
+from backend.app.database.repositories.graph_repository import GraphRepository
 from backend.app.database.repositories.job_repository import JobRepository
 from backend.app.database.repositories.knowledge_repository import KnowledgeRepository
 from backend.app.database.repositories.lexical_repository import LexicalRepository
@@ -383,6 +384,7 @@ class SourceService:
                         ):
                             self._lifecycle_repo.mark_completed(session, pending_evt)
                 self._citation_repo.purge_for_deleted_source(session, source_id)
+                GraphRepository().delete_for_source(session, source_id)
                 LexicalRepository().delete_for_source(session, source_id)
                 self._chunk_repo.delete_for_source(session, source_id)
                 self._content_repo.delete_for_source(session, source_id)

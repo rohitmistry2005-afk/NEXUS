@@ -140,9 +140,19 @@ class EvidenceSelector:
                 continue
 
             # Compatibility check: if similarity is moderate (<0.52) and query specifies >=2
-            # distinctive technical terms, require lexical/numeric alignment to block false hits
+            # distinctive technical terms, require lexical/numeric alignment to block false hits.
+            # Verified multi-hop Knowledge Graph passages ("graph") bridge indirectly and are kept.
             score = max(float(item.get("dense_score") or 0.0), float(item.get("score") or 0.0))
-            if require_compatibility and len(q_terms) >= 2 and score < 0.52:
+            is_graph_bridge = (
+                item.get("retrieval_mode") == "graph"
+                or "graph" in (item.get("retrieval_channels") or [])
+            ) and score >= 0.40
+            if (
+                require_compatibility
+                and not is_graph_bridge
+                and len(q_terms) >= 2
+                and score < 0.52
+            ):
                 ev_text_lower = f"{item.get('source_filename', '')} {text}".lower()
                 ev_terms = _distinctive_terms(ev_text_lower)
                 ev_digits = set(re.findall(r"\d+", ev_text_lower))

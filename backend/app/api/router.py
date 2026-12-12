@@ -12,6 +12,7 @@ from backend.app.api.v1 import (
     content,
     conversations,
     generation,
+    graph,
     health,
     jobs,
     knowledge,
@@ -45,3 +46,4 @@ api_v1_router.include_router(tables.analytics_router)
 api_v1_router.include_router(audio.router)
 api_v1_router.include_router(video.router)
 api_v1_router.include_router(routing.router)
+api_v1_router.include_router(graph.router)

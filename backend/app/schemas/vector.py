@@ -93,6 +93,9 @@ class SemanticSearchHitResponse(BaseModel):
     rerank_score: float | None = None
     dense_rank: int | None = None
     bm25_rank: int | None = None
+    graph_hops: int | None = None
+    graph_path: list[str] = Field(default_factory=list)
+    matched_entities: list[str] = Field(default_factory=list)
 
 
 class SemanticSearchResponse(BaseModel):
@@ -201,5 +204,6 @@ class VectorReconcileResponse(BaseModel):
     repaired_index_states: int
     visual_consistency: dict[str, Any] | None = None
     lexical_consistency: dict[str, Any] | None = None
+    graph_consistency: dict[str, Any] | None = None
     repair_plan: dict[str, Any] = Field(default_factory=dict)
     checked_at_utc: str

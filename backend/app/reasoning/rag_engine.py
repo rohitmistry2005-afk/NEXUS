@@ -27,6 +27,7 @@ from backend.app.core.privacy import PrivacyDecision, PrivacyGate, TransmissionS
 from backend.app.database.models.source import Source
 from backend.app.database.repositories.structured_repository import StructuredRepository
 from backend.app.database.session import DatabaseManager
+from backend.app.graph.graph_search import GraphSearchService
 from backend.app.ml.model_download import verify_local_visual_model
 from backend.app.ml.text_encoder import TextEncoder
 from backend.app.providers.contracts import (
@@ -213,10 +214,12 @@ class RAGEngine:
         audio_search_service: AudioSearchService | None = None,
         video_search_service: VideoSearchService | None = None,
         query_router: IntelligentQueryRouter | None = None,
+        graph_search_service: GraphSearchService | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
         self._router = query_router or IntelligentQueryRouter(settings=settings, db=db)
+        self._graph_search = graph_search_service or GraphSearchService(settings=settings, db=db)
         self._search = search_service
         self._audio_search = audio_search_service
         if self._audio_search is None and hasattr(search_service, "_vector_store"):
@@ -267,6 +270,7 @@ class RAGEngine:
         allow_external_audio_transcript_generation: bool = False,
         include_video_evidence: bool = True,
         allow_external_video_generation: bool = False,
+        include_graph_evidence: bool = True,
         retrieval_mode: str | None = None,
         top_k: int | None = None,
         correlation_id: str | None = None,
@@ -472,9 +476,43 @@ class RAGEngine:
 
         # Exclude audio AND video chunks from plain text results so modality opt-in is strict
         plain_text_results: list[dict[str, Any]] = []
+        seen_plain_chunk_ids: set[str] = set()
         for cand in search_res["results"]:
             if cand.get("audio_asset_id") is None and cand.get("video_asset_id") is None:
                 plain_text_results.append(cand)
+                seen_plain_chunk_ids.add(str(cand["chunk_id"]))
+
+        # Phase 12: Bounded zero-neural Knowledge Graph multi-hop expansion
+        if (
+            include_graph_evidence
+            and self._settings.knowledge_graph_enabled
+            and self._graph_search is not None
+            and routed_intent != "NUMERICAL_ANALYTICS"
+        ):
+            graph_res = self._graph_search.query(
+                query=prepared.original_question,
+                knowledge_base_id=knowledge_base_id,
+                source_ids=source_ids,
+                top_k=min(max(max_select_chunks, 5), 6),
+            )
+            if graph_res.paths or graph_res.evidences:
+                multi_hop_items: list[dict[str, Any]] = []
+                for g_ev in graph_res.evidences:
+                    if g_ev.get("audio_asset_id") is not None and not use_audio:
+                        continue
+                    if g_ev.get("video_asset_id") is not None and not use_video:
+                        continue
+                    gcid = str(g_ev["chunk_id"])
+                    if gcid in seen_plain_chunk_ids:
+                        continue
+                    seen_plain_chunk_ids.add(gcid)
+                    if (g_ev.get("graph_hops") or 0) >= 1:
+                        multi_hop_items.append(g_ev)
+                if multi_hop_items:
+                    # Interleave verified multi-hop graph-bridged chunks cleanly within top-k budget
+                    head = plain_text_results[:2]
+                    tail = plain_text_results[2:]
+                    plain_text_results = [*head, *multi_hop_items, *tail]
 
         audio_candidates: list[dict[str, Any]] = []
         filtered_audio_count = 0
