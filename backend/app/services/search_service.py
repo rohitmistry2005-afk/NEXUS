@@ -19,6 +19,7 @@ from backend.app.vision.clip_encoder import ClipEncoder
 
 if TYPE_CHECKING:
     from backend.app.retrieval.table_search import TableSearchService
+    from backend.app.routing.query_router import IntelligentQueryRouter
 
 
 class SearchService:
@@ -34,8 +35,10 @@ class SearchService:
         clip_encoder: ClipEncoder | None = None,
         table_search_service: TableSearchService | None = None,
         resource_guard: ResourceGuard | None = None,
+        query_router: IntelligentQueryRouter | None = None,
     ) -> None:
         self._settings = settings
+        self._query_router = query_router
         self._retriever = SemanticRetriever(
             settings=settings,
             db=db,
@@ -147,7 +150,7 @@ class SearchService:
         self,
         *,
         query: str,
-        mode: Literal["hybrid", "dense", "lexical"] | None = None,
+        mode: Literal["auto", "hybrid", "dense", "lexical"] | None = None,
         top_k: int | None = None,
         knowledge_base_id: str | None = None,
         source_ids: list[str] | None = None,
@@ -166,28 +169,65 @@ class SearchService:
         table_top_k: int = 3,
         require_kb_scope: bool = False,
     ) -> dict[str, Any]:
-        """Hybrid dense + BM25 FTS5 search with RRF fusion, lightweight reranking, and dedup."""
-        return self._hybrid_retriever.search(
+        """Hybrid dense + BM25 FTS5 search with RRF fusion, rerank, dedup, & auto routing."""
+        eff_mode: Literal["hybrid", "dense", "lexical"] | None
+        eff_top_k = top_k
+        eff_dense_w = dense_weight
+        eff_bm25_w = bm25_weight
+        eff_vis = include_visual
+        eff_tbl = include_tables
+        routing_payload: dict[str, Any] | None = None
+
+        if mode == "auto":
+            if self._query_router is not None:
+                decision = self._query_router.route(
+                    query=query,
+                    knowledge_base_id=knowledge_base_id,
+                    requested_top_k=top_k,
+                    include_visual_requested=include_visual,
+                    include_structured_requested=include_tables,
+                )
+                routing_payload = decision.to_dict()
+                eff_mode = decision.effective_retrieval_mode
+                eff_top_k = top_k or decision.recommended_top_k
+                if eff_dense_w is None:
+                    eff_dense_w = decision.recommended_dense_weight
+                if eff_bm25_w is None:
+                    eff_bm25_w = decision.recommended_bm25_weight
+                eff_vis = eff_vis and decision.activate_visual
+                eff_tbl = eff_tbl and decision.activate_structured
+            else:
+                eff_mode = (
+                    self._settings.hybrid_default_mode
+                    if self._settings.hybrid_retrieval_enabled
+                    else "dense"
+                )
+        else:
+            eff_mode = mode  # type: ignore[assignment]
+
+        res = self._hybrid_retriever.search(
             query=query,
-            mode=mode,
-            top_k=top_k,
+            mode=eff_mode,
+            top_k=eff_top_k,
             knowledge_base_id=knowledge_base_id,
             source_ids=source_ids,
             file_types=file_types,
             modalities=modalities,
             min_score=min_score,
             dense_min_score=dense_min_score,
-            dense_weight=dense_weight,
-            bm25_weight=bm25_weight,
+            dense_weight=eff_dense_w,
+            bm25_weight=eff_bm25_w,
             rrf_k=rrf_k,
             use_reranker=use_reranker,
             use_deduplication=use_deduplication,
-            include_visual=include_visual,
+            include_visual=eff_vis,
             visual_top_k=visual_top_k,
-            include_tables=include_tables,
+            include_tables=eff_tbl,
             table_top_k=table_top_k,
             require_kb_scope=require_kb_scope,
         )
+        res["routing_decision"] = routing_payload
+        return res
 
     def retrieve_for_rag(
         self,
@@ -199,6 +239,8 @@ class SearchService:
         file_types: list[str] | None = None,
         min_score: float | None = None,
         mode: str | None = None,
+        dense_weight: float | None = None,
+        bm25_weight: float | None = None,
     ) -> dict[str, Any]:
         """Strictly scoped retrieval for RAG pipelines (hybrid by default when enabled)."""
         default_mode = (
@@ -224,6 +266,8 @@ class SearchService:
                 source_ids=source_ids,
                 file_types=file_types,
                 dense_min_score=min_score,
+                dense_weight=dense_weight,
+                bm25_weight=bm25_weight,
                 require_kb_scope=True,
             )
         return self._retriever.search(

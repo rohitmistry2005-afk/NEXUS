@@ -28,6 +28,7 @@ from backend.app.database.models.citation import Citation
 from backend.app.database.models.embedding_model import SourceIndexState, VectorReference
 from backend.app.database.models.generation_run import GenerationRun
 from backend.app.database.models.knowledge_base import KnowledgeBase
+from backend.app.database.models.routing_decision import RoutingDecisionRecord
 from backend.app.database.models.source import Source
 from backend.app.database.models.structured_data import StructuredTable
 from backend.app.database.models.video_asset import VideoAsset, VideoFrame
@@ -45,6 +46,7 @@ from backend.app.reasoning.citation_manager import CitationManager
 from backend.app.reasoning.rag_engine import RAGEngine
 from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.video_search import VideoSearchService
+from backend.app.routing.query_router import IntelligentQueryRouter
 from backend.app.services.search_service import SearchService
 
 logger = get_logger("services.generation_manager")
@@ -63,6 +65,7 @@ class GenerationManager:
         provider_registry: GenerationProviderRegistry,
         audio_search_service: AudioSearchService | None = None,
         video_search_service: VideoSearchService | None = None,
+        query_router: IntelligentQueryRouter | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -81,6 +84,7 @@ class GenerationManager:
             provider_registry=provider_registry,
             audio_search_service=audio_search_service,
             video_search_service=video_search_service,
+            query_router=query_router,
         )
         self._active_lock = threading.Lock()
         self._active_cancels: dict[str, tuple[str, threading.Event]] = {}
@@ -112,17 +116,15 @@ class GenerationManager:
         """Run bounded grounded RAG turn with idempotent persistence & cancellation support."""
         req_id = (request_id or str(uuid.uuid4())).strip()
         requested_provider = (provider or self._settings.generation_provider).strip().lower()
+        raw_req_mode = retrieval_mode.strip().lower() if retrieval_mode else None
         effective_retrieval_mode = (
-            (
-                retrieval_mode
-                or (
-                    self._settings.hybrid_default_mode
-                    if self._settings.hybrid_retrieval_enabled
-                    else "dense"
-                )
+            raw_req_mode
+            if raw_req_mode in ("hybrid", "dense", "lexical")
+            else (
+                self._settings.hybrid_default_mode
+                if self._settings.hybrid_retrieval_enabled
+                else "dense"
             )
-            .strip()
-            .lower()
         )
         # Validate provider key up front cleanly
         self._providers.get(requested_provider)
@@ -278,7 +280,7 @@ class GenerationManager:
                 ),
                 include_video_evidence=include_video_evidence,
                 allow_external_video_generation=allow_external_video_generation,
-                retrieval_mode=effective_retrieval_mode,
+                retrieval_mode=retrieval_mode,
                 top_k=top_k,
                 correlation_id=correlation_id,
                 cancel_event=cancel_ev,
@@ -385,6 +387,11 @@ class GenerationManager:
                 run_row.model_identifier = outcome.model_identifier
                 run_row.generation_mode = outcome.generation_mode
                 run_row.retrieval_mode = outcome.retrieval_mode
+                run_row.routed_intent = outcome.routed_intent
+                run_row.routed_strategy = outcome.routed_strategy
+                run_row.routing_confidence = outcome.routing_confidence
+                run_row.routing_complexity = outcome.routing_complexity
+                run_row.routing_resource_degraded = outcome.routing_resource_degraded
                 run_row.status = outcome.status
                 run_row.retrieved_candidate_count = outcome.retrieved_candidate_count
                 run_row.selected_evidence_count = outcome.selected_evidence_count
@@ -438,6 +445,39 @@ class GenerationManager:
                         for idx, pe in enumerate(outcome.built_context.evidences, start=1)
                     ]
                     self._gen_repo.add_evidences(session, ev_rows)
+
+                if outcome.routing_decision:
+                    rd = outcome.routing_decision
+                    raw_fb = dict(rd.get("feature_breakdown") or {})
+                    safe_fb = {
+                        k: v for k, v in raw_fb.items() if k != "matched_identifiers"
+                    }
+                    session.add(
+                        RoutingDecisionRecord(
+                            knowledge_base_id=knowledge_base_id,
+                            generation_run_id=run_id,
+                            predicted_intent=str(rd.get("predicted_intent") or "UNKNOWN"),
+                            chosen_strategy=str(rd.get("chosen_strategy") or "HYBRID"),
+                            effective_retrieval_mode=str(
+                                rd.get("effective_retrieval_mode") or outcome.retrieval_mode
+                            ),
+                            confidence=float(rd.get("confidence") or 0.0),
+                            complexity=str(rd.get("complexity") or "MEDIUM"),
+                            target_modalities_json=list(rd.get("target_modalities") or []),
+                            low_confidence_fallback=bool(
+                                rd.get("low_confidence_fallback", False)
+                            ),
+                            override_applied=bool(rd.get("override_applied", False)),
+                            resource_degraded=bool(rd.get("resource_degraded", False)),
+                            degradation_reason=rd.get("degradation_reason"),
+                            inventory_adjusted=bool(rd.get("inventory_adjusted", False)),
+                            classifier_version=str(
+                                rd.get("classifier_version") or "nexus-intent-clf-v1"
+                            ),
+                            routing_latency_ms=float(rd.get("routing_latency_ms") or 0.0),
+                            feature_summary_json=safe_fb,
+                        )
+                    )
 
             if msg_row is not None:
                 bounded_answer = outcome.answer[: self._settings.rag_max_message_chars]
@@ -536,6 +576,12 @@ class GenerationManager:
             "provider": outcome.provider,
             "generation_mode": outcome.generation_mode,
             "retrieval_mode": outcome.retrieval_mode,
+            "routed_intent": outcome.routed_intent,
+            "routed_strategy": outcome.routed_strategy,
+            "routing_confidence": outcome.routing_confidence,
+            "routing_complexity": outcome.routing_complexity,
+            "routing_resource_degraded": outcome.routing_resource_degraded,
+            "routing_decision": outcome.routing_decision,
             "model": outcome.model_identifier,
             "citations": persisted_citations,
             "grounding_status": outcome.grounding_status,
@@ -594,6 +640,14 @@ class GenerationManager:
             "provider": run.provider,
             "generation_mode": run.generation_mode,
             "retrieval_mode": getattr(run, "retrieval_mode", "hybrid"),
+            "routed_intent": getattr(run, "routed_intent", None),
+            "routed_strategy": getattr(run, "routed_strategy", None),
+            "routing_confidence": getattr(run, "routing_confidence", None),
+            "routing_complexity": getattr(run, "routing_complexity", None),
+            "routing_resource_degraded": bool(
+                getattr(run, "routing_resource_degraded", False)
+            ),
+            "routing_decision": None,
             "model": run.model_identifier,
             "citations": [
                 {
@@ -1215,6 +1269,13 @@ class GenerationManager:
                 "model_identifier": run.model_identifier,
                 "generation_mode": run.generation_mode,
                 "retrieval_mode": getattr(run, "retrieval_mode", "hybrid"),
+                "routed_intent": getattr(run, "routed_intent", None),
+                "routed_strategy": getattr(run, "routed_strategy", None),
+                "routing_confidence": getattr(run, "routing_confidence", None),
+                "routing_complexity": getattr(run, "routing_complexity", None),
+                "routing_resource_degraded": bool(
+                    getattr(run, "routing_resource_degraded", False)
+                ),
                 "prompt_template_version": run.prompt_template_version,
                 "status": run.status,
                 "retrieved_candidate_count": run.retrieved_candidate_count,

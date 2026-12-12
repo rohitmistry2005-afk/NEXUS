@@ -7,6 +7,7 @@ from fastapi import Request
 from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.table_search import TableSearchService
 from backend.app.retrieval.video_search import VideoSearchService
+from backend.app.routing.query_router import IntelligentQueryRouter
 from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
@@ -94,3 +95,7 @@ def get_video_service(request: Request) -> VideoService:
 
 def get_video_search_service(request: Request) -> VideoSearchService:
     return request.app.state.container.video_search_service
+
+
+def get_query_router(request: Request) -> IntelligentQueryRouter:
+    return request.app.state.container.query_router

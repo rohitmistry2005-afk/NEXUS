@@ -1,8 +1,8 @@
-# NEXUS Architecture (Phases 0–10)
+# NEXUS Architecture (Phases 0–11)
 
 ## Overview
 
-NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastAPI, synchronous SQLAlchemy 2.x + SQLite (WAL mode + enforced foreign keys + FTS5 lexical search), Alembic migrations (`0014_hybrid_retrieval_schema`), and centralized hardware, storage, and privacy protection.
+NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastAPI, synchronous SQLAlchemy 2.x + SQLite (WAL mode + enforced foreign keys + FTS5 lexical search), Alembic migrations (`0015_ml_routing_schema`), and centralized hardware, storage, and privacy protection.
 
 ```mermaid
 flowchart TD
@@ -14,9 +14,9 @@ flowchart TD
     Services --> Encoders["TextEncoder (MiniLM 384-d), ClipEncoder (CLIP ViT-B/32 512-d), Whisper (Tiny CPU)"]
     Encoders --> ModelMgr["ModelManager (Ref-counted Active Inference, Idle Heavy Switching, max_active_models=1)"]
     Services --> Qdrant["QdrantLocalVectorStore (nexus_text_v1 384-d & nexus_visual_v1 512-d)"]
-    DB[("SQLite WAL + FTS5 (32 non-shadow tables)")] <--> Search["SearchService (Dense, Lexical BM25, Hybrid RRF+Rerank, Visual, Multimodal, TableSearch, AudioSearch, VideoSearch)"]
+    DB[("SQLite WAL + FTS5 (33 non-shadow tables)")] <--> Search["SearchService (Routing Auto, Dense, Lexical BM25, Hybrid RRF+Rerank, Visual, Multimodal, TableSearch, AudioSearch, VideoSearch)"]
     Qdrant <--> Search
-    Services --> RAG["RAGEngine (QueryProcessor -> PrivacyGate -> AnalyticsEngine -> ContextBuilder -> GroundingValidator)"]
+    Services --> RAG["RAGEngine (IntelligentQueryRouter -> QueryProcessor -> PrivacyGate -> AnalyticsEngine -> ContextBuilder -> GroundingValidator)"]
     Search --> RAG
     RAG --> Local["LocalExtractiveProvider (extractive / visual_retrieval / structured_analysis)"]
     RAG -. "Dual Opt-in + Key" .-> Gemini["GeminiGenerationProvider (google-genai)"]
@@ -35,3 +35,4 @@ flowchart TD
 7. **Phase 8–8.1 (Audio Intelligence Engine)**: See [AUDIO_PROCESSING_ARCHITECTURE.md](AUDIO_PROCESSING_ARCHITECTURE.md), [SPEECH_RECOGNITION_POLICY.md](SPEECH_RECOGNITION_POLICY.md), [AUDIO_RETRIEVAL_ARCHITECTURE.md](AUDIO_RETRIEVAL_ARCHITECTURE.md), [AUDIO_RAG_ARCHITECTURE.md](AUDIO_RAG_ARCHITECTURE.md), [AUDIO_PRIVACY_POLICY.md](AUDIO_PRIVACY_POLICY.md), [PHASE_8_AUDIO_INTELLIGENCE_REPORT.md](PHASE_8_AUDIO_INTELLIGENCE_REPORT.md), and [PHASE_8_1_AUDIO_HARDENING_REPORT.md](PHASE_8_1_AUDIO_HARDENING_REPORT.md) for PyAV bounded decoding, CPU Whisper Tiny transcription, canonical media timeline hardening, timestamp-indexed transcript search, and `[A#]` privacy-gated RAG.
 8. **Phase 9 (Video Intelligence Engine)**: See [VIDEO_PROCESSING_ARCHITECTURE.md](VIDEO_PROCESSING_ARCHITECTURE.md), [VIDEO_RETRIEVAL_ARCHITECTURE.md](VIDEO_RETRIEVAL_ARCHITECTURE.md), [VIDEO_RAG_ARCHITECTURE.md](VIDEO_RAG_ARCHITECTURE.md), [VIDEO_PRIVACY_POLICY.md](VIDEO_PRIVACY_POLICY.md), [MEDIA_TIMELINE_POLICY.md](MEDIA_TIMELINE_POLICY.md), and [PHASE_9_VIDEO_INTELLIGENCE_REPORT.md](PHASE_9_VIDEO_INTELLIGENCE_REPORT.md) for PyAV bounded decoding, adaptive frame sampling, perceptual frame deduplication, bounded keyframe OCR, optional Whisper speech tracks, temporal coordination, and `[F#]`/`[S#]`/`[O#]` RAG.
 9. **Phase 10 (Hybrid Retrieval & Reranking)**: See [HYBRID_RETRIEVAL_ARCHITECTURE.md](HYBRID_RETRIEVAL_ARCHITECTURE.md) and [PHASE_10_HYBRID_RETRIEVAL_REPORT.md](PHASE_10_HYBRID_RETRIEVAL_REPORT.md) for persistent SQLite FTS5 BM25 indexing (`chunk_fts_v1`), `LexicalSearchService`, `reciprocal_rank_fusion`, CPU-only `LightweightReranker`, `ModalityAwareDeduplicator`, `HybridSearchService`, `LexicalReconciliationService`, and RAG `retrieval_mode` persistence.
+10. **Phase 11 (ML Query Classification & Intelligent Routing)**: See [ML_ROUTING_ARCHITECTURE.md](ML_ROUTING_ARCHITECTURE.md) and [PHASE_11_ML_ROUTING_REPORT.md](PHASE_11_ML_ROUTING_REPORT.md) for zero-neural `IntentClassifier` (`nexus-intent-clf-v1`), `QueryFeatureExtractor`, `ComplexityEstimator`, KB-inventory-aware and `ResourceGuard`-aware `IntelligentQueryRouter`, `POST /api/v1/routing/analyze`, and privacy-safe `routing_decisions` persistence.

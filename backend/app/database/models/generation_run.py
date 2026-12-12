@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -53,6 +54,13 @@ class GenerationRun(Base):
     generation_mode: Mapped[str] = mapped_column(String(32), nullable=False)
     retrieval_mode: Mapped[str] = mapped_column(
         String(32), nullable=False, default="hybrid", server_default="hybrid"
+    )
+    routed_intent: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    routed_strategy: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    routing_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    routing_complexity: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    routing_resource_degraded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
     )
     prompt_template_version: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING", index=True)

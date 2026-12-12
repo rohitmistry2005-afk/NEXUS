@@ -113,7 +113,7 @@ class SemanticSearchResponse(BaseModel):
 
 class HybridSearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
-    mode: Literal["hybrid", "dense", "lexical"] = "hybrid"
+    mode: Literal["auto", "hybrid", "dense", "lexical"] = "hybrid"
     top_k: int = Field(default=5, ge=1, le=50)
     knowledge_base_id: UUID | None = None
     source_ids: list[UUID] | None = None
@@ -151,6 +151,7 @@ class HybridSearchResponse(BaseModel):
     visual_results: list[dict[str, Any]] = Field(default_factory=list)
     table_results: list[dict[str, Any]] = Field(default_factory=list)
     timings_ms: dict[str, float]
+    routing_decision: dict[str, Any] | None = None
     warnings: list[str] = Field(default_factory=list)
 
 

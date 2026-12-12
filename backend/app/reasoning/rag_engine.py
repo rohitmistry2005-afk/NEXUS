@@ -49,6 +49,7 @@ from backend.app.reasoning.query_processor import QueryProcessor
 from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.temporal_evidence_coordinator import TemporalEvidenceCoordinator
 from backend.app.retrieval.video_search import VideoSearchService
+from backend.app.routing.query_router import IntelligentQueryRouter
 from backend.app.services.search_service import SearchService
 from backend.app.structured.analytics_engine import AnalyticsEngine
 from backend.app.structured.numerical_validator import NumericalValidator
@@ -96,6 +97,12 @@ class RAGPipelineOutcome:
     warnings: list[str] = field(default_factory=list)
     abstention_reason: str | None = None
     retrieval_mode: str = "hybrid"
+    routed_intent: str | None = None
+    routed_strategy: str | None = None
+    routing_confidence: float | None = None
+    routing_complexity: str | None = None
+    routing_resource_degraded: bool = False
+    routing_decision: dict[str, Any] | None = None
     external_visual_authorized: bool = False
     visual_evidence_count: int = 0
     external_image_payload_bytes: int = 0
@@ -205,9 +212,11 @@ class RAGEngine:
         provider_registry: GenerationProviderRegistry,
         audio_search_service: AudioSearchService | None = None,
         video_search_service: VideoSearchService | None = None,
+        query_router: IntelligentQueryRouter | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
+        self._router = query_router or IntelligentQueryRouter(settings=settings, db=db)
         self._search = search_service
         self._audio_search = audio_search_service
         if self._audio_search is None and hasattr(search_service, "_vector_store"):
@@ -326,26 +335,75 @@ class RAGEngine:
             else TransmissionStatus.NOT_AUTHORIZED.value
         )
 
-        # 3. Scoped text & optional visual retrieval (separate vector spaces)
+        # 3. Scoped text & optional visual retrieval (with Phase 11 intelligent routing)
         ret_start = time.perf_counter()
-        fetch_k = max(
-            top_k or self._settings.rag_default_evidence_chunks,
-            self._settings.rag_initial_candidates,
-        )
+        routing_dict: dict[str, Any] | None = None
+        routed_intent: str | None = None
+        routed_strategy: str | None = None
+        routing_confidence: float | None = None
+        routing_complexity: str | None = None
+        routing_resource_degraded = False
+        dense_w: float | None = None
+        bm25_w: float | None = None
+        use_visual = include_visual_evidence
+        use_structured = include_structured_evidence
+        use_audio = include_audio_evidence
+        use_video = include_video_evidence
+
+        raw_mode = retrieval_mode.strip().lower() if retrieval_mode is not None else None
+        if self._settings.intelligent_routing_enabled or raw_mode == "auto":
+            explicit_mode = None if (raw_mode is None or raw_mode == "auto") else raw_mode
+            decision = self._router.route(
+                query=prepared.original_question,
+                knowledge_base_id=knowledge_base_id,
+                explicit_retrieval_mode=explicit_mode,
+                requested_top_k=top_k,
+                include_visual_requested=include_visual_evidence,
+                include_structured_requested=include_structured_evidence,
+                include_audio_requested=include_audio_evidence,
+                include_video_requested=include_video_evidence,
+            )
+            routing_dict = decision.to_dict()
+            routed_intent = decision.predicted_intent.value
+            routed_strategy = decision.chosen_strategy.value
+            routing_confidence = round(float(decision.confidence), 4)
+            routing_complexity = decision.complexity.value
+            routing_resource_degraded = bool(decision.resource_degraded)
+            eff_retrieval_mode = decision.effective_retrieval_mode
+            dense_w = decision.recommended_dense_weight
+            bm25_w = decision.recommended_bm25_weight
+            use_visual = include_visual_evidence and decision.activate_visual
+            use_structured = include_structured_evidence and decision.activate_structured
+            use_audio = include_audio_evidence and decision.activate_audio
+            use_video = include_video_evidence and decision.activate_video
+            max_select_chunks = top_k or max(
+                self._settings.rag_default_evidence_chunks, decision.recommended_top_k
+            )
+            fetch_k = max(
+                max_select_chunks,
+                self._settings.rag_initial_candidates,
+            )
+        else:
+            eff_retrieval_mode = (
+                raw_mode
+                if raw_mode is not None
+                else (
+                    self._settings.hybrid_default_mode
+                    if self._settings.hybrid_retrieval_enabled
+                    else "dense"
+                )
+            )
+            max_select_chunks = top_k or self._settings.rag_default_evidence_chunks
+            fetch_k = max(
+                max_select_chunks,
+                self._settings.rag_initial_candidates,
+            )
+
         visual_candidates: list[dict[str, Any]] = []
         filtered_visual_count = 0
-        eff_retrieval_mode = (
-            retrieval_mode
-            if retrieval_mode is not None
-            else (
-                self._settings.hybrid_default_mode
-                if self._settings.hybrid_retrieval_enabled
-                else "dense"
-            )
-        ).strip().lower()
 
         if (
-            include_visual_evidence
+            use_visual
             and eff_retrieval_mode != "lexical"
             and self._settings.vision_enabled
             and hasattr(self._search, "multimodal_search")
@@ -397,6 +455,8 @@ class RAGEngine:
                 source_ids=source_ids,
                 min_score=self._settings.rag_min_evidence_score,
                 mode=eff_retrieval_mode,  # type: ignore[arg-type]
+                dense_weight=dense_w,
+                bm25_weight=bm25_w,
             )
         retrieval_ms = round((time.perf_counter() - ret_start) * 1000.0, 2)
         if progress_cb:
@@ -420,7 +480,7 @@ class RAGEngine:
         filtered_audio_count = 0
         start_ms_gte, end_ms_lte = _extract_temporal_bounds(prepared.original_question)
         if (
-            include_audio_evidence
+            use_audio
             and eff_retrieval_mode != "lexical"
             and self._settings.audio_enabled
             and self._audio_search is not None
@@ -448,7 +508,7 @@ class RAGEngine:
         video_frame_candidates: list[dict[str, Any]] = []
         filtered_video_count = 0
         if (
-            include_video_evidence
+            use_video
             and eff_retrieval_mode != "lexical"
             and self._settings.video_enabled
             and self._video_search is not None
@@ -504,7 +564,7 @@ class RAGEngine:
             progress_cb("BUILDING_CONTEXT", {"request_id": request_id})
         sel = self._selector.select(
             plain_text_results,
-            max_chunks=top_k or self._settings.rag_default_evidence_chunks,
+            max_chunks=max_select_chunks,
             question=prepared.retrieval_query,
             require_compatibility=True,
         )
@@ -513,7 +573,7 @@ class RAGEngine:
         # 4.5 Structured table lookup & deterministic analytics (Phase 7)
         structured_candidates: list[dict[str, Any]] = []
         primary_query_run_id: str | None = None
-        if include_structured_evidence and self._settings.structured_enabled:
+        if use_structured and self._settings.structured_enabled:
             structured_candidates, primary_query_run_id = self._retrieve_and_execute_structured(
                 knowledge_base_id=knowledge_base_id,
                 source_ids=source_ids,
@@ -570,6 +630,12 @@ class RAGEngine:
                 warnings=list(dict.fromkeys(warnings + abst.limitations)),
                 abstention_reason=abst.reason_code.value,
                 retrieval_mode=eff_retrieval_mode,
+                routed_intent=routed_intent,
+                routed_strategy=routed_strategy,
+                routing_confidence=routing_confidence,
+                routing_complexity=routing_complexity,
+                routing_resource_degraded=routing_resource_degraded,
+                routing_decision=routing_dict,
             )
 
         # 5. Construct strict budgeted context (text + visual + structured + audio)
@@ -943,6 +1009,12 @@ class RAGEngine:
                 warnings=list(dict.fromkeys(warnings + abst.limitations)),
                 abstention_reason=abst.reason_code.value,
                 retrieval_mode=eff_retrieval_mode,
+                routed_intent=routed_intent,
+                routed_strategy=routed_strategy,
+                routing_confidence=routing_confidence,
+                routing_complexity=routing_complexity,
+                routing_resource_degraded=routing_resource_degraded,
+                routing_decision=routing_dict,
             )
 
         combined_ev_map = built.combined_evidence_map
@@ -1036,6 +1108,12 @@ class RAGEngine:
                 video_ocr_evidence_count=len(built.video_ocr_evidences),
                 external_video_payload_bytes=video_tx_bytes,
                 retrieval_mode=eff_retrieval_mode,
+                routed_intent=routed_intent,
+                routed_strategy=routed_strategy,
+                routing_confidence=routing_confidence,
+                routing_complexity=routing_complexity,
+                routing_resource_degraded=routing_resource_degraded,
+                routing_decision=routing_dict,
             )
 
         if grounding_res.status in (
@@ -1100,6 +1178,12 @@ class RAGEngine:
                 video_ocr_evidence_count=len(built.video_ocr_evidences),
                 external_video_payload_bytes=video_tx_bytes,
                 retrieval_mode=eff_retrieval_mode,
+                routed_intent=routed_intent,
+                routed_strategy=routed_strategy,
+                routing_confidence=routing_confidence,
+                routing_complexity=routing_complexity,
+                routing_resource_degraded=routing_resource_degraded,
+                routing_decision=routing_dict,
             )
 
         warnings.extend(grounding_res.warnings)
@@ -1147,6 +1231,12 @@ class RAGEngine:
             video_ocr_evidence_count=len(built.video_ocr_evidences),
             external_video_payload_bytes=video_tx_bytes,
             retrieval_mode=eff_retrieval_mode,
+            routed_intent=routed_intent,
+            routed_strategy=routed_strategy,
+            routing_confidence=routing_confidence,
+            routing_complexity=routing_complexity,
+            routing_resource_degraded=routing_resource_degraded,
+            routing_decision=routing_dict,
         )
 
     def _validate_or_repair(

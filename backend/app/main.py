@@ -40,6 +40,7 @@ from backend.app.providers.registry import GenerationProviderRegistry
 from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.table_search import TableSearchService
 from backend.app.retrieval.video_search import VideoSearchService
+from backend.app.routing.query_router import IntelligentQueryRouter
 from backend.app.schemas.common import ErrorResponse
 from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
@@ -85,6 +86,7 @@ class AppContainer:
     content_service: ContentService
     index_service: IndexService
     search_service: SearchService
+    query_router: IntelligentQueryRouter
     job_service: JobService
     system_service: SystemService
     ocr_service: OcrService
@@ -166,6 +168,12 @@ def build_container(
         text_encoder=text_encoder,
         vector_store=vector_store,
     )
+    query_router = IntelligentQueryRouter(
+        settings=settings,
+        db=db,
+        resource_guard=resource_guard,
+    )
+    query_router.warmup()
     search_service = SearchService(
         settings=settings,
         db=db,
@@ -174,6 +182,7 @@ def build_container(
         clip_encoder=clip_encoder,
         resource_guard=resource_guard,
         table_search_service=table_search_service,
+        query_router=query_router,
     )
     ocr_service = OcrService(
         settings=settings,
@@ -234,6 +243,7 @@ def build_container(
         provider_registry=provider_registry,
         audio_search_service=audio_search_service,
         video_search_service=video_search_service,
+        query_router=query_router,
     )
     return AppContainer(
         settings=settings,
@@ -255,6 +265,7 @@ def build_container(
         content_service=content_service,
         index_service=index_service,
         search_service=search_service,
+        query_router=query_router,
         job_service=job_service,
         system_service=system_service,
         ocr_service=ocr_service,

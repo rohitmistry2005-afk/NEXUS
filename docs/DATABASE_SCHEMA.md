@@ -1,4 +1,4 @@
-# NEXUS Database Schema (Phases 2–10)
+# NEXUS Database Schema (Phases 2–11)
 
 ## Engine & Migrations
 
@@ -64,3 +64,8 @@ erDiagram
 31. **`lexical_index_states`**: Tracks per-source SQLite FTS5 synchronization state (`source_id` PK, `knowledge_base_id`, `active_content_generation`, `indexed_chunk_count`, `index_status` [`READY` | `STALE` | `DELETING`], `tokenizer_name` [`unicode61`], `last_indexed_at`, `updated_at`).
 32. **`chunk_fts_v1` (`USING fts5`)**: Persistent SQLite FTS5 virtual full-text index over active chunk text (`chunk_id UNINDEXED`, `source_id UNINDEXED`, `knowledge_base_id UNINDEXED`, `modality UNINDEXED`, `content_generation UNINDEXED`, `text`, `tokenize='unicode61'`), backed by SQLite's five `chunk_fts_v1_*` internal shadow tables (`content`, `data`, `docsize`, `idx`, `config`).
 - Extends `generation_runs` with `retrieval_mode` (default `"hybrid"`, server default `'hybrid'`) and backfills active chunks into `chunk_fts_v1` during migration.
+
+## Phase 11 ML Routing Schema (Migration `0015_ml_routing_schema`, `33` Non-Shadow Tables / `38` Total SQLite Objects)
+
+33. **`routing_decisions`**: Stores privacy-safe routing telemetry without raw query strings (`id` PK, `knowledge_base_id`, `generation_run_id`, `predicted_intent`, `chosen_strategy`, `effective_retrieval_mode`, `confidence`, `complexity`, `target_modalities_json`, `low_confidence_fallback`, `override_applied`, `resource_degraded`, `degradation_reason`, `inventory_adjusted`, `classifier_version`, `routing_latency_ms`, `feature_summary_json`, `created_at`).
+- Extends `generation_runs` with nullable telemetry columns `routed_intent`, `routed_strategy`, `routing_confidence`, `routing_complexity`, and non-null `routing_resource_degraded` (`server_default='0'`).

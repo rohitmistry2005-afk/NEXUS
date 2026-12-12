@@ -303,6 +303,11 @@ class Settings(BaseSettings):
     hybrid_dedup_temporal_overlap_ratio: float = Field(default=0.65, ge=0.1, le=1.0)
     lexical_max_query_terms: int = Field(default=32, ge=1, le=128)
 
+    # Phase 11 ML Classification & Intelligent Routing settings
+    intelligent_routing_enabled: bool = True
+    routing_confidence_threshold: float = Field(default=0.55, ge=0.05, le=0.99)
+    routing_resource_fallback_enabled: bool = True
+
     def get_gemini_api_key(self) -> str | None:
         if self.gemini_api_key is None:
             return None

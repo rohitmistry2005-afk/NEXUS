@@ -104,7 +104,7 @@ class ChatRequest(BaseModel):
     allow_external_audio_transcript_generation: bool = False
     include_video_evidence: bool = True
     allow_external_video_generation: bool = False
-    retrieval_mode: Literal["hybrid", "dense", "lexical"] | None = None
+    retrieval_mode: Literal["auto", "hybrid", "dense", "lexical"] | None = None
     top_k: int = Field(default=5, ge=1, le=50)
 
 
@@ -120,6 +120,12 @@ class ChatResponse(BaseModel):
     provider: str
     generation_mode: str
     retrieval_mode: str = "hybrid"
+    routed_intent: str | None = None
+    routed_strategy: str | None = None
+    routing_confidence: float | None = None
+    routing_complexity: str | None = None
+    routing_resource_degraded: bool = False
+    routing_decision: dict[str, Any] | None = None
     model: str | None = None
     citations: list[CitationSummaryResponse] = Field(default_factory=list)
     grounding_status: str
@@ -165,6 +171,11 @@ class GenerationRunResponse(BaseModel):
     model_identifier: str | None = None
     generation_mode: str
     retrieval_mode: str = "hybrid"
+    routed_intent: str | None = None
+    routed_strategy: str | None = None
+    routing_confidence: float | None = None
+    routing_complexity: str | None = None
+    routing_resource_degraded: bool = False
     prompt_template_version: str
     status: str
     retrieved_candidate_count: int
