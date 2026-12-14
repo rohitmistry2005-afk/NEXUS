@@ -324,6 +324,12 @@ class Settings(BaseSettings):
         default=Decimal("0.0001"), ge=Decimal("0"), le=Decimal("1")
     )
 
+    # Phase 14 Unified Experiments & Benchmarking settings
+    experiments_enabled: bool = True
+    experiment_default_seed: int = Field(default=42, ge=0, le=2_147_483_647)
+    experiment_quality_regression_tolerance: float = Field(default=0.02, ge=0.0, le=0.5)
+    experiment_latency_regression_pct: float = Field(default=25.0, ge=0.0, le=500.0)
+
     def get_gemini_api_key(self) -> str | None:
         if self.gemini_api_key is None:
             return None

@@ -45,6 +45,7 @@ from backend.app.schemas.common import ErrorResponse
 from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
+from backend.app.services.evaluation_service import EvaluationService
 from backend.app.services.generation_manager import GenerationManager
 from backend.app.services.graph_service import GraphService
 from backend.app.services.index_service import IndexService
@@ -91,6 +92,7 @@ class AppContainer:
     query_router: IntelligentQueryRouter
     graph_service: GraphService
     reasoning_service: ReasoningService
+    evaluation_service: EvaluationService
     job_service: JobService
     system_service: SystemService
     ocr_service: OcrService
@@ -249,6 +251,7 @@ def build_container(
     )
     provider_registry = GenerationProviderRegistry(settings)
     conversation_service = ConversationService(db)
+    evaluation_service = EvaluationService(settings=settings, db=db)
     generation_manager = GenerationManager(
         settings=settings,
         db=db,
@@ -283,6 +286,7 @@ def build_container(
         query_router=query_router,
         graph_service=graph_service,
         reasoning_service=reasoning_service,
+        evaluation_service=evaluation_service,
         job_service=job_service,
         system_service=system_service,
         ocr_service=ocr_service,

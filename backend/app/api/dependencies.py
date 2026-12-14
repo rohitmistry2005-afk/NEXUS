@@ -11,6 +11,7 @@ from backend.app.routing.query_router import IntelligentQueryRouter
 from backend.app.services.audio_service import AudioService
 from backend.app.services.content_service import ContentService
 from backend.app.services.conversation_service import ConversationService
+from backend.app.services.evaluation_service import EvaluationService
 from backend.app.services.generation_manager import GenerationManager
 from backend.app.services.graph_service import GraphService
 from backend.app.services.index_service import IndexService
@@ -109,3 +110,7 @@ def get_graph_service(request: Request) -> GraphService:
 
 def get_reasoning_service(request: Request) -> ReasoningService:
     return request.app.state.container.reasoning_service
+
+
+def get_evaluation_service(request: Request) -> EvaluationService:
+    return request.app.state.container.evaluation_service

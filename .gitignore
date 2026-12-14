@@ -42,6 +42,7 @@ storage/vectors/*
 storage/tools/*
 storage/tmp/*
 storage/logs/*
+storage/experiments/*
 !storage/**/.gitkeep
 *.exe
 *.traineddata

@@ -81,3 +81,8 @@ erDiagram
 
 38. **`reasoning_verifications`**: Persists privacy-safe cross-modal verification summaries (`id` PK, `knowledge_base_id`, `generation_run_id`, `verification_status`, `corroborated_count`, `conflict_count`, `modalities_covered_json`, `missing_modalities_json`, `verification_confidence`, `verification_latency_ms`, `report_summary_json`, `created_at`).
 - Extends `generation_runs` with `reasoning_mode` (`server_default='standard'`), nullable `verification_status`, `cross_modal_conflict_count` (`server_default='0'`), and nullable `modalities_used_json`.
+
+## Phase 14 Experiments & Benchmarking Schema (Migration `0018_experiments_and_benchmarking_schema`, `40` Non-Shadow Tables / `45` Total SQLite Tables)
+
+39. **`experiment_runs`**: Persists unified benchmark & experiment run metadata (`id` PK, `run_name`, `git_commit_sha`, `seed`, `config_hash`, `suites_json`, `status`, `overall_passed`, `peak_rss_mb`, `storage_bytes`, `total_duration_ms`, `is_baseline`, `created_at`, `completed_at`).
+40. **`experiment_metrics`**: Persists per-suite scalar benchmark measurements (`id` PK, `run_id` FK -> `experiment_runs.id` `ON DELETE CASCADE`, `suite_name`, `metric_name`, `metric_value`, `unit`, `higher_is_better`, `threshold`, `passed`, `created_at`).

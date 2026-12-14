@@ -11,6 +11,7 @@ from backend.app.api.v1 import (
     citations,
     content,
     conversations,
+    evaluation,
     generation,
     graph,
     health,
@@ -49,3 +50,4 @@ api_v1_router.include_router(video.router)
 api_v1_router.include_router(routing.router)
 api_v1_router.include_router(graph.router)
 api_v1_router.include_router(reasoning.router)
+api_v1_router.include_router(evaluation.router)

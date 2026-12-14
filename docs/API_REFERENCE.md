@@ -102,3 +102,10 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 ## Phase 13 Multimodal Reasoning Endpoints
 
 - `POST /api/v1/reasoning/verify` (`200`): Executes inventory-aware cross-modal decomposition, entity/metric/temporal correlation, exact `Decimal` claim verification, and contradiction detection (`query`, `knowledge_base_id`, optional `source_ids`, `top_k`, `include_visual`, `include_structured`, `include_audio`, `include_video`, `include_graph`); returns `verification_id` (persisted in `reasoning_verifications`), `report` (`status`: `CORROBORATED` | `PARTIALLY_SUPPORTED` | `CONFLICTING` | `INSUFFICIENT`, `corroborated_claims`, `conflicts`, `cross_modal_links`, `sub_queries`, `modalities_covered`, `missing_requested_modalities`, `verification_ms`, `loaded_neural_models`), and `evidence_map`; returns `404` for unknown `knowledge_base_id`.
+
+## Phase 14 Experiments & Benchmarking Endpoints
+
+- `GET /api/v1/evaluation/runs` (`200`): Lists persisted experiment runs (`experiment_runs`) ordered by recency with `limit`, `status`, `overall_passed`, `peak_rss_mb`, `storage_bytes`, `total_duration_ms`, and `is_baseline`.
+- `GET /api/v1/evaluation/runs/{run_id}` (`200` / `404`): Returns full persisted metadata and all `experiment_metrics` rows for the requested `run_id`.
+- `GET /api/v1/evaluation/baseline` (`200` / `404`): Returns the active baseline run (`is_baseline = true`) with its persisted metrics.
+- `POST /api/v1/evaluation/compare` (`200` / `404` / `422`): Compares `baseline_run_id` vs `candidate_run_id` using tolerance thresholds (`quality_tolerance`, `latency_regression_pct`) and returns `RegressionComparison` (`overall_passed`, `regressed_metrics`, `improved_metrics`, `unchanged_count`, `deltas`).

@@ -10,6 +10,7 @@ from backend.app.database.models.embedding_model import (
     SourceIndexState,
     VectorReference,
 )
+from backend.app.database.models.experiment import ExperimentMetric, ExperimentRun
 from backend.app.database.models.generation_run import GenerationEvidence, GenerationRun
 from backend.app.database.models.ingestion_job import IngestionJob
 from backend.app.database.models.knowledge_base import KnowledgeBase
@@ -73,6 +74,8 @@ __all__ = [
     "VideoFrame",
     "RoutingDecisionRecord",
     "ReasoningVerificationRecord",
+    "ExperimentRun",
+    "ExperimentMetric",
     "KGEntity",
     "KGEntityMention",
     "KGRelation",
