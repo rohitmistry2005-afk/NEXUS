@@ -5,6 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse
 
 from backend.app.api.dependencies import (
     get_audio_service,
@@ -146,6 +147,15 @@ def get_source(
 ) -> SourceResponse:
     src = service.get(str(source_id))
     return SourceResponse.model_validate(src)
+
+
+@router.get("/{source_id}/media")
+def stream_source_media(
+    source_id: UUID,
+    service: SourceService = Depends(get_source_service),
+) -> FileResponse:
+    path, media_type, filename = service.resolve_media_file(str(source_id))
+    return FileResponse(path=str(path), media_type=media_type, filename=filename)
 
 
 @router.delete("/{source_id}", status_code=status.HTTP_204_NO_CONTENT)

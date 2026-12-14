@@ -50,6 +50,15 @@ storage/experiments/*
 # Reports generated locally
 reports/*.json
 
+# Frontend dependencies, build artifacts, and local caches (Phase 15)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/*.tsbuildinfo
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
 # IDE / OS
 .vscode/
 .idea/

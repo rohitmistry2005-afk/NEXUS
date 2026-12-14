@@ -21,7 +21,7 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 ### Sources, Upload, Ingestion & Reprocessing
 - `POST /api/v1/sources/upload` (`201 Created`): Multipart form (`knowledge_base_id`, `file`, optional `auto_ingest=false`). Errors: `400`, `404`, `409` (duplicate), `413` (too large), `415` (unsupported extension), `507` (storage quota).
 - `POST /api/v1/sources` (`201 Created`): Metadata-only registration (`METADATA_ONLY`).
-- `GET /api/v1/sources`, `GET /api/v1/sources/{id}`, `DELETE /api/v1/sources/{id}` (`204`; cascades DB content/vectors and marks citations `SOURCE_DELETED`, clearing excerpts and redacting assistant turns).
+- `GET /api/v1/sources`, `GET /api/v1/sources/{id}`, `GET /api/v1/sources/{id}/media` (`200` / `404` / `409`; streams verified local `audio/*` or `video/*` files strictly inside `uploads/`), `DELETE /api/v1/sources/{id}` (`204`; cascades DB content/vectors and marks citations `SOURCE_DELETED`, clearing excerpts and redacting assistant turns).
 - `GET /api/v1/sources/{id}/processing` (`200`), `POST /api/v1/sources/{id}/ingest` (`202`), `POST /api/v1/sources/{id}/reprocess` (`202`, `{"confirm_replace": true}`; transitions historical citations to `HISTORICAL_STALE`).
 
 ### Extracted Content & Chunks

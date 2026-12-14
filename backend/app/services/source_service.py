@@ -149,6 +149,34 @@ class SourceService:
                 )
             return source
 
+    def resolve_media_file(self, source_id: str) -> tuple[Path, str, str]:
+        """Resolve a verified uploaded audio/video source file strictly inside uploads storage."""
+        source = self.get(source_id)
+        if not (source.media_type.startswith("audio/") or source.media_type.startswith("video/")):
+            raise ServiceConflictError(
+                "Direct media streaming is supported only for audio and video sources.",
+                details={"source_id": source_id, "media_type": source.media_type},
+            )
+        if not (source.storage_verified and source.source_origin == "UPLOADED"):
+            raise EntityNotFoundError(
+                f"Uploaded media binary for source '{source_id}' is unavailable.",
+                details={"source_id": source_id},
+            )
+        expected_prefix = f"uploads/{source.knowledge_base_id}/{source.id}/"
+        if not source.relative_storage_path.startswith(expected_prefix):
+            raise UnsafeStoragePathError(
+                "Source storage path violates KB/source isolation.",
+                details={"source_id": source_id},
+            )
+        rel_under_uploads = source.relative_storage_path.removeprefix("uploads/")
+        target_file = self._storage.resolve_storage_path("uploads", rel_under_uploads)
+        if not target_file.is_file():
+            raise EntityNotFoundError(
+                f"Media file for source '{source_id}' could not be located on disk.",
+                details={"source_id": source_id},
+            )
+        return target_file, source.media_type, source.stored_filename
+
     def list(
         self,
         *,

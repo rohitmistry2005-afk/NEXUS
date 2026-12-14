@@ -1,4 +1,4 @@
-# NEXUS Architecture (Phases 0–14)
+# NEXUS Architecture (Phases 0–15)
 
 ## Overview
 
@@ -6,6 +6,7 @@ NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastA
 
 ```mermaid
 flowchart TD
+    UI["NEXUS Frontend (React + Vite + TypeScript :5173)"] -->|/api proxy / CORS| API
     Client["Localhost Client (127.0.0.1:8000)"] --> Bounded["BoundedUploadMiddleware (ASGI max body guard)"]
     Bounded --> API["FastAPI REST API (/api/v1)"]
     API --> Services["Services (Knowledge, Source, Ingestion, OCR, Visual, Video, Content, Index, Search, Conversation, Generation, Job, System)"]
@@ -39,3 +40,4 @@ flowchart TD
 11. **Phase 12 (Knowledge Graph Engine)**: See [KNOWLEDGE_GRAPH_ARCHITECTURE.md](KNOWLEDGE_GRAPH_ARCHITECTURE.md) and [PHASE_12_KNOWLEDGE_GRAPH_REPORT.md](PHASE_12_KNOWLEDGE_GRAPH_REPORT.md) for zero-neural `EntityExtractor`/`RelationExtractor`, canonical SQLite persistence (`kg_entities`, `kg_entity_mentions`, `kg_relations`, `kg_relation_evidence`), bounded multi-hop BFS `GraphTraversalEngine`, `GraphSearchService`, `/api/v1/graph/*`, `GraphReconciliationService`, and graph-augmented multi-hop RAG.
 12. **Phase 13 (Multimodal Reasoning & Evidence Verification)**: See [MULTIMODAL_REASONING_ARCHITECTURE.md](MULTIMODAL_REASONING_ARCHITECTURE.md) and [PHASE_13_MULTIMODAL_REASONING_REPORT.md](PHASE_13_MULTIMODAL_REASONING_REPORT.md) for inventory-aware `QueryDecomposer`, entity/metric/temporal `CrossModalCorrelator`, exact `Decimal` `CrossModalEvidenceVerifier` (`CORROBORATED`, `CONFLICTING`, `INSUFFICIENT`), citation-grounded `MultimodalSynthesizer`, `POST /api/v1/reasoning/verify`, and `reasoning_verifications` telemetry persistence.
 13. **Phase 14 (Experiments & Benchmarking Framework)**: See [EXPERIMENTS_AND_BENCHMARKING_ARCHITECTURE.md](EXPERIMENTS_AND_BENCHMARKING_ARCHITECTURE.md) and [PHASE_14_EXPERIMENTS_REPORT.md](PHASE_14_EXPERIMENTS_REPORT.md) for seed-locked 12-suite `ExperimentRunner` (including `FAILURE_RECOVERY`), `BaselineComparator`, `ExperimentReportGenerator`, `experiment_runs`/`experiment_metrics` persistence, `/api/v1/evaluation/*` REST endpoints, and `scripts/run_experiments.py` CLI.
+14. **Phase 15 (Frontend Workspace)**: See [FRONTEND_ARCHITECTURE.md](FRONTEND_ARCHITECTURE.md) and [PHASE_15_FRONTEND_REPORT.md](PHASE_15_FRONTEND_REPORT.md) for the React 18 + Vite 6 + TypeScript + Tailwind CSS UI, Noto Sans typography, typed `/api/v1` + SSE streaming consumer, 8 interactive views, privacy-default external generation controls, and `/api/v1/sources/{id}/media` playback streaming.

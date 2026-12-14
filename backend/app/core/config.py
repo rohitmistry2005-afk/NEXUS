@@ -39,8 +39,14 @@ class Settings(BaseSettings):
     port: int = Field(default=8000, ge=1, le=65535)
     api_v1_prefix: str = "/api/v1"
     cors_origins: list[str] = Field(
-        default_factory=lambda: ["http://127.0.0.1:8000", "http://localhost:8000"]
+        default_factory=lambda: [
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ]
     )
+    allow_local_frontend_dev_origins: bool = True
 
     # Project root & project-owned directories
     project_root: Path = Field(default=DEFAULT_PROJECT_ROOT)
@@ -383,6 +389,15 @@ class Settings(BaseSettings):
         if path.is_absolute():
             return path.resolve()
         return (self.project_root / path).resolve()
+
+    @property
+    def resolved_cors_origins(self) -> list[str]:
+        origins = list(self.cors_origins)
+        if self.allow_local_frontend_dev_origins and self.env in {"development", "testing"}:
+            for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+                if origin not in origins:
+                    origins.append(origin)
+        return origins
 
     @property
     def resolved_storage_dir(self) -> Path:

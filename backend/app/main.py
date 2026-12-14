@@ -447,10 +447,10 @@ def create_app(
     # Conservative localhost-only CORS policy
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=cfg.cors_origins,
+        allow_origins=cfg.resolved_cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Correlation-ID"],
+        allow_headers=["Content-Type", "X-Correlation-ID", "Accept", "Cache-Control"],
     )
 
     max_upload_mb = max(cfg.max_pdf_size_mb, cfg.max_video_upload_mb)
