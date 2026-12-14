@@ -26,6 +26,7 @@ from backend.app.database.models.message import Message
 from backend.app.database.models.ocr_result import OCRResult
 from backend.app.database.models.reasoning_verification import ReasoningVerificationRecord
 from backend.app.database.models.routing_decision import RoutingDecisionRecord
+from backend.app.database.models.security_audit import SecurityAuditEvent
 from backend.app.database.models.source import Source
 from backend.app.database.models.structured_data import (
     AnalyticalQueryRun,
@@ -76,6 +77,7 @@ __all__ = [
     "ReasoningVerificationRecord",
     "ExperimentRun",
     "ExperimentMetric",
+    "SecurityAuditEvent",
     "KGEntity",
     "KGEntityMention",
     "KGRelation",

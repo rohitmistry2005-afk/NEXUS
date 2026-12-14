@@ -228,3 +228,11 @@ class SystemService:
             },
             "counts": counts,
         }
+
+    def get_security_status(
+        self,
+        *,
+        security_audit_service: Any,
+        key_count: int,
+    ) -> dict[str, Any]:
+        return security_audit_service.get_security_status(self._settings, key_count=key_count)

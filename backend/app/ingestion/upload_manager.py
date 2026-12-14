@@ -76,6 +76,22 @@ class UploadManager:
     ) -> UploadOutcome:
         """Stream, validate, deduplicate, and atomically persist an uploaded document."""
         raw_filename = upload_file.filename or ""
+        claimed_mime = (upload_file.content_type or "").split(";", 1)[0].strip().lower()
+        if claimed_mime in {
+            "application/x-msdownload",
+            "application/x-dosexec",
+            "application/x-executable",
+            "application/x-sh",
+            "application/javascript",
+            "text/javascript",
+            "text/html",
+        }:
+            from backend.app.core.exceptions import UnsupportedDocumentTypeError
+
+            raise UnsupportedDocumentTypeError(
+                f"Dangerous executable/script MIME type '{claimed_mime}' is rejected.",
+                details={"claimed_mime": claimed_mime},
+            )
         safe_display_name = sanitize_filename(raw_filename)
         ext, doc_type, _canonical_mime = self._validator.check_extension(raw_filename)
         max_file_bytes = self._validator.max_bytes_for_type(doc_type)

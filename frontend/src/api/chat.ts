@@ -1,4 +1,4 @@
-import { apiRequest, buildApiUrl, NexusApiError } from './client';
+import { apiRequest, buildApiUrl, getAuthHeaders, NexusApiError, parseErrorResponse } from './client';
 import type {
   ChatMessage,
   ChatRequest,
@@ -129,22 +129,14 @@ export async function streamChatTurn(
     headers: {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
+      ...getAuthHeaders(),
     },
     body: JSON.stringify(sanitizeChatPayload(payload)),
     signal,
   });
 
   if (!response.ok) {
-    let errData: Record<string, unknown> = {};
-    try {
-      errData = (await response.json()) as Record<string, unknown>;
-    } catch {
-      // Fallback below
-    }
-    throw new NexusApiError(response.status, {
-      error_code: String(errData.error_code ?? `HTTP_${response.status}`),
-      message: String(errData.message ?? response.statusText ?? 'Streaming request failed'),
-    });
+    throw await parseErrorResponse(response);
   }
 
   if (!response.body) {

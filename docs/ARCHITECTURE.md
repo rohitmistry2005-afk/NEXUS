@@ -1,13 +1,14 @@
-# NEXUS Architecture (Phases 0–15)
+# NEXUS Architecture (Phases 0–16)
 
 ## Overview
 
-NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastAPI, synchronous SQLAlchemy 2.x + SQLite (WAL mode + enforced foreign keys + FTS5 lexical search + SQLite Knowledge Graph), Alembic migrations (`0018_experiments_and_benchmarking_schema`), and centralized hardware, storage, and privacy protection.
+NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastAPI, synchronous SQLAlchemy 2.x + SQLite (WAL mode + enforced foreign keys + FTS5 lexical search + SQLite Knowledge Graph + Security Audit trail), Alembic migrations (`0019_security_hardening_schema`), and centralized hardware, storage, and privacy protection.
 
 ```mermaid
 flowchart TD
-    UI["NEXUS Frontend (React + Vite + TypeScript :5173)"] -->|/api proxy / CORS| API
-    Client["Localhost Client (127.0.0.1:8000)"] --> Bounded["BoundedUploadMiddleware (ASGI max body guard)"]
+    UI["NEXUS Frontend (React + Vite + TypeScript :5173)"] -->|/api proxy / CORS| SecurityGW["CORSMiddleware -> Security & RateLimit Middleware (Bearer Auth, Sliding Window, Security Headers)"]
+    Client["Localhost Client (127.0.0.1:8000)"] --> SecurityGW
+    SecurityGW --> Bounded["BoundedUploadMiddleware (ASGI max body guard)"]
     Bounded --> API["FastAPI REST API (/api/v1)"]
     API --> Services["Services (Knowledge, Source, Ingestion, OCR, Visual, Video, Content, Index, Search, Conversation, Generation, Job, System)"]
     Services --> Worker["WorkerManager + PersistentJobQueue (SQLite)"]
@@ -15,7 +16,7 @@ flowchart TD
     Services --> Encoders["TextEncoder (MiniLM 384-d), ClipEncoder (CLIP ViT-B/32 512-d), Whisper (Tiny CPU)"]
     Encoders --> ModelMgr["ModelManager (Ref-counted Active Inference, Idle Heavy Switching, max_active_models=1)"]
     Services --> Qdrant["QdrantLocalVectorStore (nexus_text_v1 384-d & nexus_visual_v1 512-d)"]
-    DB[("SQLite WAL + FTS5 + KG (40 non-shadow tables)")] <--> Search["SearchService & GraphSearchService (Routing Auto, Dense, Lexical BM25, Hybrid RRF+Rerank, KG BFS, Visual, Multimodal, TableSearch, AudioSearch, VideoSearch)"]
+    DB[("SQLite WAL + FTS5 + KG + Security Audit (41 non-shadow tables)")] <--> Search["SearchService & GraphSearchService (Routing Auto, Dense, Lexical BM25, Hybrid RRF+Rerank, KG BFS, Visual, Multimodal, TableSearch, AudioSearch, VideoSearch)"]
     Qdrant <--> Search
     Services --> RAG["RAGEngine (IntelligentQueryRouter -> QueryDecomposer -> QueryProcessor -> PrivacyGate -> AnalyticsEngine -> CrossModalEvidenceVerifier -> ContextBuilder -> GroundingValidator)"]
     Search --> RAG
@@ -41,3 +42,4 @@ flowchart TD
 12. **Phase 13 (Multimodal Reasoning & Evidence Verification)**: See [MULTIMODAL_REASONING_ARCHITECTURE.md](MULTIMODAL_REASONING_ARCHITECTURE.md) and [PHASE_13_MULTIMODAL_REASONING_REPORT.md](PHASE_13_MULTIMODAL_REASONING_REPORT.md) for inventory-aware `QueryDecomposer`, entity/metric/temporal `CrossModalCorrelator`, exact `Decimal` `CrossModalEvidenceVerifier` (`CORROBORATED`, `CONFLICTING`, `INSUFFICIENT`), citation-grounded `MultimodalSynthesizer`, `POST /api/v1/reasoning/verify`, and `reasoning_verifications` telemetry persistence.
 13. **Phase 14 (Experiments & Benchmarking Framework)**: See [EXPERIMENTS_AND_BENCHMARKING_ARCHITECTURE.md](EXPERIMENTS_AND_BENCHMARKING_ARCHITECTURE.md) and [PHASE_14_EXPERIMENTS_REPORT.md](PHASE_14_EXPERIMENTS_REPORT.md) for seed-locked 12-suite `ExperimentRunner` (including `FAILURE_RECOVERY`), `BaselineComparator`, `ExperimentReportGenerator`, `experiment_runs`/`experiment_metrics` persistence, `/api/v1/evaluation/*` REST endpoints, and `scripts/run_experiments.py` CLI.
 14. **Phase 15 (Frontend Workspace)**: See [FRONTEND_ARCHITECTURE.md](FRONTEND_ARCHITECTURE.md) and [PHASE_15_FRONTEND_REPORT.md](PHASE_15_FRONTEND_REPORT.md) for the React 18 + Vite 6 + TypeScript + Tailwind CSS UI, Noto Sans typography, typed `/api/v1` + SSE streaming consumer, 8 interactive views, privacy-default external generation controls, and `/api/v1/sources/{id}/media` playback streaming.
+15. **Phase 16 (Full-Stack Security & Testing)**: See [SECURITY_ARCHITECTURE.md](SECURITY_ARCHITECTURE.md) and [PHASE_16_SECURITY_AND_TESTING_REPORT.md](PHASE_16_SECURITY_AND_TESTING_REPORT.md) for constant-time SHA-256 `ApiKeyVerifier` (`reader`/`writer`/`admin`), dual-tier `SlidingWindowRateLimiter` (`429` + `Retry-After`), HTTP security headers, upload/filename hardening, persistent `security_audit_events` (`0019_security_hardening_schema`), `GET /api/v1/system/security-status`, frontend session token integration, and concurrent load verification (`60` requests / `0` lock errors).

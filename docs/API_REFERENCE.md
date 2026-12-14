@@ -14,6 +14,7 @@ All error responses use `ErrorResponse`: `{"error_code": "...", "message": "..."
 - `GET /api/v1/system/models` (`200`), `POST /api/v1/system/models/{model_id}/warmup` (`200`, transitions model to `READY` and records `last_warmup_ms`)
 - `GET /api/v1/system/workers` (`200`)
 - `GET /api/v1/system/ocr` (`200`): Reports live Tesseract binary availability, executable path, version, and configured `eng` readiness.
+- `GET /api/v1/system/security-status` (`200`): Reports authentication enforcement (`NEXUS_AUTH_ENABLED`), configured key count (no plaintext tokens), sliding-window rate-limiting quotas, security-header status, external-generation defaults, and 24-hour `security_audit_events` summaries.
 
 ### Knowledge Bases
 - `POST /api/v1/knowledge-bases` (`201`), `GET /api/v1/knowledge-bases` (`200`), `GET /api/v1/knowledge-bases/{id}` (`200`), `PATCH /api/v1/knowledge-bases/{id}` (`200`), `DELETE /api/v1/knowledge-bases/{id}` (`204`, `409` if active jobs exist)

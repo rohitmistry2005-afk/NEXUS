@@ -86,3 +86,7 @@ erDiagram
 
 39. **`experiment_runs`**: Persists unified benchmark & experiment run metadata (`id` PK, `run_name`, `git_commit_sha`, `seed`, `config_hash`, `suites_json`, `status`, `overall_passed`, `peak_rss_mb`, `storage_bytes`, `total_duration_ms`, `is_baseline`, `created_at`, `completed_at`).
 40. **`experiment_metrics`**: Persists per-suite scalar benchmark measurements (`id` PK, `run_id` FK -> `experiment_runs.id` `ON DELETE CASCADE`, `suite_name`, `metric_name`, `metric_value`, `unit`, `higher_is_better`, `threshold`, `passed`, `created_at`).
+
+## Phase 16 Full-Stack Security Audit Schema (Migration `0019_security_hardening_schema`, `41` Non-Shadow Tables / `46` Total SQLite Tables)
+
+41. **`security_audit_events`**: Persists privacy-safe security & authorization events (`id` PK, `event_type`, `severity`, `actor_role`, `actor_key_fingerprint`, `http_method`, `endpoint_path`, `client_ip`, `status_code`, `detail_summary`, `correlation_id`, `created_at`), never storing plaintext tokens or secrets.

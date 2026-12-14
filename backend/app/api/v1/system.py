@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from backend.app.api.dependencies import get_system_service
 from backend.app.schemas.system import (
@@ -78,3 +78,15 @@ def get_video_diagnostics(
     system_service: SystemService = Depends(get_system_service),
 ) -> dict[str, object]:
     return system_service.get_video_diagnostics()
+
+
+@router.get("/security-status")
+def get_security_status(
+    request: Request,
+    system_service: SystemService = Depends(get_system_service),
+) -> dict[str, object]:
+    container = request.app.state.container
+    return system_service.get_security_status(
+        security_audit_service=container.security_audit_service,
+        key_count=container.api_key_verifier.key_count,
+    )

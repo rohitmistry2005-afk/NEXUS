@@ -24,6 +24,7 @@ from backend.app.core.exceptions import (
     UnsupportedEncodingError,
     VideoValidationError,
 )
+from backend.app.core.security import validate_upload_filename_safety
 from backend.app.video.contracts import SUPPORTED_VIDEO_EXTENSIONS
 from backend.app.video.video_validator import VideoValidator
 from backend.app.vision.image_validator import SUPPORTED_IMAGE_EXTENSIONS, ImageValidator
@@ -98,6 +99,12 @@ class DocumentValidator:
         return int(mb_map[document_type] * 1024 * 1024)
 
     def check_extension(self, filename: str) -> tuple[str, str, str]:
+        if "\x00" in filename or any(ord(ch) < 32 for ch in filename):
+            raise InvalidDocumentFormatError(
+                "Filename contains forbidden control characters or null bytes."
+            )
+        if self._settings.strict_upload_filename_validation:
+            validate_upload_filename_safety(filename)
         ext = Path(filename).suffix.lower()
         if ext in (".xlsm", ".xlsb"):
             raise UnsupportedDocumentTypeError(

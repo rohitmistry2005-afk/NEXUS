@@ -15,8 +15,26 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.app.api.router import api_v1_router
+from backend.app.core.auth import (
+    ApiKeyVerifier,
+    determine_required_scope,
+    extract_bearer_or_api_key,
+    is_scope_sufficient,
+)
 from backend.app.core.config import Settings, get_settings
-from backend.app.core.exceptions import DocumentTooLargeError, NexusError
+from backend.app.core.exceptions import (
+    DocumentTooLargeError,
+    ExternalAudioNotAuthorizedError,
+    ExternalGenerationNotAuthorizedError,
+    ExternalStructuredNotAuthorizedError,
+    ExternalVideoNotAuthorizedError,
+    ExternalVisualNotAuthorizedError,
+    InvalidDocumentFormatError,
+    NexusError,
+    UnsafeDocumentArchiveError,
+    UnsafeStoragePathError,
+    UnsupportedDocumentTypeError,
+)
 from backend.app.core.logging import (
     configure_logging,
     get_correlation_id,
@@ -26,6 +44,7 @@ from backend.app.core.logging import (
     shutdown_logging,
 )
 from backend.app.core.model_manager import ModelManager
+from backend.app.core.rate_limiter import SlidingWindowRateLimiter
 from backend.app.core.resource_guard import ResourceGuard, ResourceProbe
 from backend.app.core.storage_manager import StorageManager
 from backend.app.core.worker_manager import WorkerManager
@@ -55,6 +74,7 @@ from backend.app.services.knowledge_service import KnowledgeService
 from backend.app.services.ocr_service import OcrService
 from backend.app.services.reasoning_service import ReasoningService
 from backend.app.services.search_service import SearchService
+from backend.app.services.security_audit_service import SecurityAuditService
 from backend.app.services.source_service import SourceService
 from backend.app.services.structured_service import StructuredService
 from backend.app.services.system_service import SystemService
@@ -106,6 +126,9 @@ class AppContainer:
     provider_registry: GenerationProviderRegistry
     conversation_service: ConversationService
     generation_manager: GenerationManager
+    security_audit_service: SecurityAuditService
+    api_key_verifier: ApiKeyVerifier
+    rate_limiter: SlidingWindowRateLimiter
 
 
 def build_container(
@@ -252,6 +275,13 @@ def build_container(
     provider_registry = GenerationProviderRegistry(settings)
     conversation_service = ConversationService(db)
     evaluation_service = EvaluationService(settings=settings, db=db)
+    security_audit_service = SecurityAuditService(db)
+    api_key_verifier = ApiKeyVerifier(settings.auth_api_keys)
+    rate_limiter = SlidingWindowRateLimiter(
+        read_limit=settings.rate_limit_read_per_minute,
+        heavy_limit=settings.rate_limit_heavy_per_minute,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
     generation_manager = GenerationManager(
         settings=settings,
         db=db,
@@ -300,6 +330,9 @@ def build_container(
         provider_registry=provider_registry,
         conversation_service=conversation_service,
         generation_manager=generation_manager,
+        security_audit_service=security_audit_service,
+        api_key_verifier=api_key_verifier,
+        rate_limiter=rate_limiter,
     )
 
 
@@ -444,15 +477,6 @@ def create_app(
         lifespan=lifespan,
     )
 
-    # Conservative localhost-only CORS policy
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cfg.resolved_cors_origins,
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Correlation-ID", "Accept", "Cache-Control"],
-    )
-
     max_upload_mb = max(cfg.max_pdf_size_mb, cfg.max_video_upload_mb)
     max_upload_request_bytes = (max_upload_mb + 2) * 1024 * 1024
     app.add_middleware(
@@ -460,6 +484,162 @@ def create_app(
         upload_path=f"{cfg.api_v1_prefix}/sources/upload",
         max_request_bytes=max_upload_request_bytes,
     )
+
+    def _apply_security_headers(response, *, is_api_path: bool) -> None:
+        if not cfg.security_headers_enabled:
+            return
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        if is_api_path and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+
+    @app.middleware("http")
+    async def security_and_rate_limit_middleware(request: Request, call_next):
+        path = request.url.path
+        is_api = path.startswith("/api/")
+        container = getattr(request.app.state, "container", None)
+
+        if request.method == "OPTIONS" or not path.startswith(cfg.api_v1_prefix):
+            response = await call_next(request)
+            _apply_security_headers(response, is_api_path=is_api)
+            return response
+
+        is_health_endpoint = path.rstrip("/") == f"{cfg.api_v1_prefix}/health"
+        principal = None
+        req_scope = determine_required_scope(request.method, path)
+
+        if cfg.auth_enabled and container is not None and not is_health_endpoint:
+            raw_token = extract_bearer_or_api_key(
+                authorization_header=request.headers.get("Authorization"),
+                x_api_key_header=request.headers.get("X-API-Key"),
+            )
+            principal = container.api_key_verifier.verify_token(raw_token)
+            if principal is None:
+                container.security_audit_service.record(
+                    event_type="AUTH_FAILED",
+                    severity="WARNING",
+                    http_method=request.method,
+                    endpoint_path=path,
+                    client_ip=request.client.host if request.client else None,
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail_summary="Missing or invalid API credentials.",
+                    correlation_id=get_correlation_id(),
+                )
+                err_payload = ErrorResponse(
+                    error_code="AUTHENTICATION_FAILED",
+                    message="Valid authentication credentials are required.",
+                    details={},
+                    correlation_id=get_correlation_id(),
+                )
+                resp = JSONResponse(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    content=err_payload.model_dump(),
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+                _apply_security_headers(resp, is_api_path=True)
+                return resp
+
+            if not is_scope_sufficient(actor_role=principal.role, required_scope=req_scope):
+                container.security_audit_service.record(
+                    event_type="AUTH_FORBIDDEN",
+                    severity="HIGH",
+                    actor_role=principal.role,
+                    actor_key_fingerprint=principal.key_fingerprint,
+                    http_method=request.method,
+                    endpoint_path=path,
+                    client_ip=request.client.host if request.client else None,
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail_summary=f"Role '{principal.role}' lacks '{req_scope}' scope.",
+                    correlation_id=get_correlation_id(),
+                )
+                err_payload = ErrorResponse(
+                    error_code="INSUFFICIENT_SCOPE",
+                    message=f"Credentials do not satisfy required '{req_scope}' permission.",
+                    details={"required_scope": req_scope, "actor_role": principal.role},
+                    correlation_id=get_correlation_id(),
+                )
+                resp = JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content=err_payload.model_dump(),
+                )
+                _apply_security_headers(resp, is_api_path=True)
+                return resp
+
+            request.state.auth_principal = principal
+
+        rl_decision = None
+        if cfg.rate_limit_enabled and container is not None and not is_health_endpoint:
+            client_key = (
+                f"key:{principal.key_fingerprint}"
+                if principal is not None
+                else f"ip:{request.client.host if request.client else 'unknown'}"
+            )
+            rl_decision = container.rate_limiter.check(
+                client_key, method=request.method, path=path
+            )
+            if not rl_decision.allowed:
+                container.security_audit_service.record(
+                    event_type="RATE_LIMIT_EXCEEDED",
+                    severity="WARNING",
+                    actor_role=principal.role if principal else None,
+                    actor_key_fingerprint=principal.key_fingerprint if principal else None,
+                    http_method=request.method,
+                    endpoint_path=path,
+                    client_ip=request.client.host if request.client else None,
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail_summary=f"Sliding-window {rl_decision.tier} rate limit exceeded.",
+                    correlation_id=get_correlation_id(),
+                )
+                err_payload = ErrorResponse(
+                    error_code="API_RATE_LIMIT_EXCEEDED",
+                    message="Rate limit exceeded. Retry after cooldown.",
+                    details={
+                        "tier": rl_decision.tier,
+                        "limit": rl_decision.limit,
+                        "retry_after_seconds": rl_decision.retry_after_seconds,
+                    },
+                    correlation_id=get_correlation_id(),
+                )
+                resp = JSONResponse(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    content=err_payload.model_dump(),
+                    headers={
+                        "Retry-After": str(rl_decision.retry_after_seconds),
+                        "X-RateLimit-Limit": str(rl_decision.limit),
+                        "X-RateLimit-Remaining": "0",
+                    },
+                )
+                _apply_security_headers(resp, is_api_path=True)
+                return resp
+
+        response = await call_next(request)
+        if rl_decision is not None:
+            response.headers["X-RateLimit-Limit"] = str(rl_decision.limit)
+            response.headers["X-RateLimit-Remaining"] = str(rl_decision.remaining)
+        if (
+            principal is not None
+            and req_scope == "admin"
+            and container is not None
+            and response.status_code < 400
+        ):
+            container.security_audit_service.record(
+                event_type="ADMIN_MUTATION",
+                severity="INFO",
+                actor_role=principal.role,
+                actor_key_fingerprint=principal.key_fingerprint,
+                http_method=request.method,
+                endpoint_path=path,
+                client_ip=request.client.host if request.client else None,
+                status_code=response.status_code,
+                detail_summary=f"Authorized admin action {request.method} {path}",
+                correlation_id=get_correlation_id(),
+            )
+        _apply_security_headers(response, is_api_path=is_api)
+        return response
 
     @app.middleware("http")
     async def correlation_id_middleware(request: Request, call_next):
@@ -472,9 +652,72 @@ def create_app(
         finally:
             reset_correlation_id(token)
 
+    # Conservative localhost-only CORS policy (outermost so preflight & errors carry CORS headers)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.resolved_cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Content-Type",
+            "X-Correlation-ID",
+            "Accept",
+            "Cache-Control",
+            "Authorization",
+            "X-API-Key",
+        ],
+    )
+
     @app.exception_handler(NexusError)
-    async def nexus_error_handler(_request: Request, exc: NexusError) -> JSONResponse:
+    async def nexus_error_handler(request: Request, exc: NexusError) -> JSONResponse:
         corr_id = get_correlation_id()
+        container = getattr(request.app.state, "container", None)
+        if container is not None:
+            principal = getattr(request.state, "auth_principal", None)
+            if isinstance(
+                exc,
+                (
+                    ExternalGenerationNotAuthorizedError,
+                    ExternalVisualNotAuthorizedError,
+                    ExternalStructuredNotAuthorizedError,
+                    ExternalAudioNotAuthorizedError,
+                    ExternalVideoNotAuthorizedError,
+                ),
+            ):
+                container.security_audit_service.record(
+                    event_type="EXTERNAL_GENERATION_DENIED",
+                    severity="HIGH",
+                    actor_role=principal.role if principal else None,
+                    actor_key_fingerprint=principal.key_fingerprint if principal else None,
+                    http_method=request.method,
+                    endpoint_path=request.url.path,
+                    client_ip=request.client.host if request.client else None,
+                    status_code=exc.http_status,
+                    detail_summary=exc.message,
+                    correlation_id=corr_id,
+                )
+            elif isinstance(
+                exc,
+                (
+                    UnsafeStoragePathError,
+                    InvalidDocumentFormatError,
+                    UnsupportedDocumentTypeError,
+                    DocumentTooLargeError,
+                    UnsafeDocumentArchiveError,
+                ),
+            ):
+                container.security_audit_service.record(
+                    event_type="UNSAFE_UPLOAD_BLOCKED",
+                    severity="WARNING",
+                    actor_role=principal.role if principal else None,
+                    actor_key_fingerprint=principal.key_fingerprint if principal else None,
+                    http_method=request.method,
+                    endpoint_path=request.url.path,
+                    client_ip=request.client.host if request.client else None,
+                    status_code=exc.http_status,
+                    detail_summary=f"{exc.error_code}: {exc.message}",
+                    correlation_id=corr_id,
+                )
         payload = ErrorResponse(
             error_code=exc.error_code,
             message=exc.message,

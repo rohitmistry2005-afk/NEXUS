@@ -336,6 +336,16 @@ class Settings(BaseSettings):
     experiment_quality_regression_tolerance: float = Field(default=0.02, ge=0.0, le=0.5)
     experiment_latency_regression_pct: float = Field(default=25.0, ge=0.0, le=500.0)
 
+    # Phase 16 Full-Stack Security & Rate Limiting settings (backward-compatible dev defaults)
+    auth_enabled: bool = False
+    auth_api_keys: list[str] = Field(default_factory=list)
+    rate_limit_enabled: bool = False
+    rate_limit_read_per_minute: int = Field(default=120, ge=1, le=10000)
+    rate_limit_heavy_per_minute: int = Field(default=30, ge=1, le=2000)
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    security_headers_enabled: bool = True
+    strict_upload_filename_validation: bool = False
+
     def get_gemini_api_key(self) -> str | None:
         if self.gemini_api_key is None:
             return None
@@ -381,6 +391,10 @@ class Settings(BaseSettings):
         if self.chunk_overlap_tokens >= self.chunk_target_tokens:
             raise ConfigurationError(
                 "chunk_overlap_tokens must be strictly less than chunk_target_tokens."
+            )
+        if self.auth_enabled and any(o.strip() == "*" for o in self.cors_origins):
+            raise ConfigurationError(
+                "Wildcard CORS origins ('*') are prohibited when authentication is enabled."
             )
         return self
 

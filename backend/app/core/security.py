@@ -138,3 +138,31 @@ def sanitize_filename(filename: str, max_length: int = 128) -> str:
     if stem in _WINDOWS_RESERVED_NAMES:
         cleaned = f"file_{cleaned}"
     return cleaned[:max_length]
+
+
+def validate_upload_filename_safety(filename: str) -> str:
+    """Strictly reject path traversal, UNC/drive paths, null bytes, or control chars in uploads."""
+    if not filename or not filename.strip():
+        raise UnsafeStoragePathError("Uploaded filename cannot be empty.")
+    if "\x00" in filename or any(ord(ch) < 32 for ch in filename):
+        raise UnsafeStoragePathError("Uploaded filename contains invalid control or null bytes.")
+    normalized = filename.replace("\\", "/")
+    if (
+        "/" in normalized
+        or ".." in normalized
+        or ":" in normalized
+        or _WINDOWS_DRIVE_RE.match(normalized)
+    ):
+        raise UnsafeStoragePathError(
+            "Uploaded filename must not contain path separators, traversal, or drive prefixes."
+        )
+    leaf = normalized.strip()
+    if leaf.endswith(".") or leaf.endswith(" "):
+        raise UnsafeStoragePathError("Uploaded filename cannot end with trailing dots or spaces.")
+    stem = leaf.split(".", 1)[0].upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        raise UnsafeStoragePathError(
+            "Reserved Windows device names are not allowed as uploaded filenames.",
+            details={"filename": leaf[:64]},
+        )
+    return sanitize_filename(leaf)

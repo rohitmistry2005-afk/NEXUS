@@ -67,3 +67,7 @@ export function reconcileVectors(dryRun = true) {
     body: { dry_run: dryRun },
   });
 }
+
+export function getSecurityStatus() {
+  return apiRequest<Record<string, unknown>>('/system/security-status');
+}

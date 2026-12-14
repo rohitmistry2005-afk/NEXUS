@@ -1,6 +1,6 @@
-import { CheckCircle2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, KeyRound, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { systemApi } from '../api';
+import { clearSessionApiToken, getSessionApiToken, setSessionApiToken, systemApi } from '../api';
 import type { VectorHealthResponse, VectorReconcileResponse } from '../api/types';
 import { ErrorBanner, LoadingSkeleton, Panel, StatusBadge } from '../components/ui';
 
@@ -10,6 +10,9 @@ export function SettingsPage() {
   const [routingStatus, setRoutingStatus] = useState<Record<string, unknown> | null>(null);
   const [genHealth, setGenHealth] = useState<Record<string, unknown> | null>(null);
   const [providers, setProviders] = useState<Record<string, unknown> | null>(null);
+  const [securityStatus, setSecurityStatus] = useState<Record<string, unknown> | null>(null);
+  const [tokenInput, setTokenInput] = useState<string>(() => getSessionApiToken() || '');
+  const [tokenNotice, setTokenNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reconciling, setReconciling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,18 +21,20 @@ export function SettingsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [vh, rs, gh, gp, rec] = await Promise.all([
+      const [vh, rs, gh, gp, rec, sec] = await Promise.all([
         systemApi.getVectorHealth(),
         systemApi.getRoutingStatus(),
         systemApi.getGenerationHealth(),
         systemApi.getGenerationProviders(),
         systemApi.reconcileVectors(true),
+        systemApi.getSecurityStatus(),
       ]);
       setVectorHealth(vh);
       setRoutingStatus(rs);
       setGenHealth(gh);
       setProviders(gp);
       setReconcileRes(rec);
+      setSecurityStatus(sec);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load system policy diagnostics.');
     } finally {
@@ -74,6 +79,73 @@ export function SettingsPage() {
       </div>
 
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
+
+      <Panel
+        title="API Session Token & Security Posture"
+        subtitle="Token is stored in sessionStorage/memory only and transmitted exclusively via Authorization Bearer headers"
+        action={<KeyRound className="h-4 w-4 text-sky-400" />}
+      >
+        <div className="space-y-3 text-xs">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setSessionApiToken(tokenInput);
+              setTokenNotice(tokenInput.trim() ? 'Session API token updated.' : 'Session API token cleared.');
+              void loadSettings();
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <input
+              type="password"
+              aria-label="Session API Bearer Token"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="Optional Bearer / API Key when NEXUS_AUTH_ENABLED=true"
+              className="min-w-[260px] flex-1 rounded-lg border border-nexus-border bg-nexus-bg px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+            >
+              Save Session Token
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearSessionApiToken();
+                setTokenInput('');
+                setTokenNotice('Session API token cleared.');
+                void loadSettings();
+              }}
+              className="rounded-lg border border-nexus-border bg-nexus-panel px-3 py-2 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              Clear
+            </button>
+          </form>
+          {tokenNotice && <p className="text-[11px] text-emerald-300">{tokenNotice}</p>}
+          {securityStatus && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-2">
+                <StatusBadge
+                  label={`Auth: ${securityStatus.auth_enabled ? 'ENFORCED' : 'LOCAL OPEN'}`}
+                  tone={securityStatus.auth_enabled ? 'success' : 'neutral'}
+                />
+                <StatusBadge
+                  label={`Rate Limit: ${securityStatus.rate_limit_enabled ? 'ACTIVE' : 'DISABLED'}`}
+                  tone={securityStatus.rate_limit_enabled ? 'info' : 'neutral'}
+                />
+                <StatusBadge
+                  label={`Security Headers: ${securityStatus.security_headers_enabled ? 'ON' : 'OFF'}`}
+                  tone={securityStatus.security_headers_enabled ? 'success' : 'warning'}
+                />
+              </div>
+              <pre className="max-h-40 overflow-auto rounded-lg border border-nexus-border bg-nexus-bg p-2.5 font-mono text-[11px] text-slate-300">
+                {JSON.stringify(securityStatus, null, 2)}
+              </pre>
+            </div>
+          )}
+        </div>
+      </Panel>
 
       {loading ? (
         <LoadingSkeleton rows={4} />

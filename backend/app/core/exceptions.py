@@ -418,3 +418,19 @@ class VideoAssetNotFoundError(NexusError):
 class ExternalVideoNotAuthorizedError(NexusError):
     error_code = "EXTERNAL_VIDEO_NOT_AUTHORIZED"
     http_status = 403
+
+
+class AuthenticationError(NexusError):
+    error_code = "AUTHENTICATION_FAILED"
+    http_status = 401
+
+
+class AuthorizationScopeError(NexusError):
+    error_code = "INSUFFICIENT_SCOPE"
+    http_status = 403
+
+
+class ApiRateLimitExceededError(NexusError):
+    error_code = "API_RATE_LIMIT_EXCEEDED"
+    http_status = 429
+    retryable = True
