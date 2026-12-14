@@ -23,6 +23,7 @@ from backend.app.database.models.lexical_index import LexicalIndexState
 from backend.app.database.models.lifecycle_event import LifecycleEvent
 from backend.app.database.models.message import Message
 from backend.app.database.models.ocr_result import OCRResult
+from backend.app.database.models.reasoning_verification import ReasoningVerificationRecord
 from backend.app.database.models.routing_decision import RoutingDecisionRecord
 from backend.app.database.models.source import Source
 from backend.app.database.models.structured_data import (
@@ -71,6 +72,7 @@ __all__ = [
     "VideoAsset",
     "VideoFrame",
     "RoutingDecisionRecord",
+    "ReasoningVerificationRecord",
     "KGEntity",
     "KGEntityMention",
     "KGRelation",

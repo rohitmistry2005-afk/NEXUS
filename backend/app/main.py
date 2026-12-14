@@ -52,6 +52,7 @@ from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
 from backend.app.services.knowledge_service import KnowledgeService
 from backend.app.services.ocr_service import OcrService
+from backend.app.services.reasoning_service import ReasoningService
 from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
 from backend.app.services.structured_service import StructuredService
@@ -89,6 +90,7 @@ class AppContainer:
     search_service: SearchService
     query_router: IntelligentQueryRouter
     graph_service: GraphService
+    reasoning_service: ReasoningService
     job_service: JobService
     system_service: SystemService
     ocr_service: OcrService
@@ -219,6 +221,15 @@ def build_container(
         vector_store=vector_store,
         clip_encoder=clip_encoder,
     )
+    reasoning_service = ReasoningService(
+        settings=settings,
+        db=db,
+        search_service=search_service,
+        query_router=query_router,
+        audio_search_service=audio_search_service,
+        video_search_service=video_search_service,
+        graph_search_service=graph_service.search_service,
+    )
     job_service = JobService(
         db=db,
         queue=job_queue,
@@ -271,6 +282,7 @@ def build_container(
         search_service=search_service,
         query_router=query_router,
         graph_service=graph_service,
+        reasoning_service=reasoning_service,
         job_service=job_service,
         system_service=system_service,
         ocr_service=ocr_service,

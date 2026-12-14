@@ -39,13 +39,21 @@ from backend.app.providers.registry import GenerationProviderRegistry
 from backend.app.reasoning.abstention import AbstentionHandler, AbstentionReason
 from backend.app.reasoning.citation_manager import CitationManager
 from backend.app.reasoning.context_builder import BuiltContext, ContextBuilder
+from backend.app.reasoning.cross_modal_correlator import CrossModalCorrelator
 from backend.app.reasoning.evidence_selector import EvidenceSelector
+from backend.app.reasoning.evidence_verifier import CrossModalEvidenceVerifier
 from backend.app.reasoning.grounding_validator import (
     GroundingResult,
     GroundingStatus,
     GroundingValidator,
 )
+from backend.app.reasoning.multimodal_contracts import (
+    CrossModalVerificationReport,
+    VerificationStatus,
+)
+from backend.app.reasoning.multimodal_synthesizer import MultimodalSynthesizer
 from backend.app.reasoning.prompt_manager import PromptManager
+from backend.app.reasoning.query_decomposer import DecompositionPlan, QueryDecomposer
 from backend.app.reasoning.query_processor import QueryProcessor
 from backend.app.retrieval.audio_search import AudioSearchService
 from backend.app.retrieval.temporal_evidence_coordinator import TemporalEvidenceCoordinator
@@ -119,6 +127,11 @@ class RAGPipelineOutcome:
     video_speech_evidence_count: int = 0
     video_ocr_evidence_count: int = 0
     external_video_payload_bytes: int = 0
+    reasoning_mode: str = "standard"
+    verification_status: str | None = None
+    cross_modal_conflict_count: int = 0
+    modalities_used: list[str] = field(default_factory=list)
+    verification_report: dict[str, Any] | None = None
 
 
 _MMSS_RE = re.compile(r"\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b")
@@ -250,6 +263,10 @@ class RAGEngine:
         self._citations = CitationManager(settings)
         self._grounding = GroundingValidator()
         self._abstention = AbstentionHandler(db)
+        self._decomposer = QueryDecomposer(settings=settings)
+        self._correlator = CrossModalCorrelator()
+        self._verifier = CrossModalEvidenceVerifier(settings=settings, correlator=self._correlator)
+        self._synthesizer = MultimodalSynthesizer()
 
     def execute(
         self,
@@ -271,6 +288,7 @@ class RAGEngine:
         include_video_evidence: bool = True,
         allow_external_video_generation: bool = False,
         include_graph_evidence: bool = True,
+        enable_multimodal_reasoning: bool | None = None,
         retrieval_mode: str | None = None,
         top_k: int | None = None,
         correlation_id: str | None = None,
@@ -402,6 +420,33 @@ class RAGEngine:
                 max_select_chunks,
                 self._settings.rag_initial_candidates,
             )
+
+        cm_enabled = (
+            self._settings.multimodal_reasoning_enabled
+            if enable_multimodal_reasoning is None
+            else bool(enable_multimodal_reasoning)
+        )
+        decomp_plan: DecompositionPlan | None = None
+        if cm_enabled:
+            kb_inv = self._router.inspect_kb_inventory(knowledge_base_id)
+            decomp_plan = self._decomposer.decompose(
+                query=prepared.original_question,
+                inventory=kb_inv,
+            )
+            if not routing_resource_degraded:
+                req_mods = set(decomp_plan.requested_modalities)
+                if "table" in req_mods and kb_inv.table_count > 0:
+                    use_structured = include_structured_evidence
+                if "audio" in req_mods and kb_inv.audio_count > 0:
+                    use_audio = include_audio_evidence
+                if "video" in req_mods and kb_inv.video_count > 0:
+                    use_video = include_video_evidence
+                if (
+                    "visual" in req_mods
+                    and kb_inv.has_visuals
+                    and include_visual_evidence
+                ):
+                    use_visual = True
 
         visual_candidates: list[dict[str, Any]] = []
         filtered_visual_count = 0
@@ -674,15 +719,25 @@ class RAGEngine:
                 routing_complexity=routing_complexity,
                 routing_resource_degraded=routing_resource_degraded,
                 routing_decision=routing_dict,
+                reasoning_mode=(
+                    "cross_modal_verified"
+                    if (
+                        decomp_plan is not None
+                        and (decomp_plan.is_cross_modal or decomp_plan.requires_verification)
+                    )
+                    else "standard"
+                ),
+                verification_status=VerificationStatus.INSUFFICIENT.value if cm_enabled else None,
+                cross_modal_conflict_count=0,
+                modalities_used=[],
+                verification_report=None,
             )
 
         # 5. Construct strict budgeted context (text + visual + structured + audio)
         has_visual = bool(visual_candidates)
         has_structured = bool(structured_candidates)
         has_audio = bool(audio_candidates)
-        has_video = bool(
-            video_frame_candidates or video_speech_candidates or video_ocr_candidates
-        )
+        has_video = bool(video_frame_candidates or video_speech_candidates or video_ocr_candidates)
         system_instructions = self._prompts.get_system_instructions(
             include_visual=has_visual,
             include_structured=has_structured,
@@ -703,6 +758,95 @@ class RAGEngine:
         )
         warnings.extend(built.warnings)
         _check_cancelled(cancel_event, "context_ready")
+
+        cm_report: CrossModalVerificationReport | None = None
+        reasoning_mode = "standard"
+        verification_status: str | None = None
+        cross_modal_conflict_count = 0
+        modalities_used: list[str] = []
+        verification_report_dict: dict[str, Any] | None = None
+        if cm_enabled and decomp_plan is not None:
+            norm_items = self._correlator.normalize_items(
+                text_candidates=list(built.evidence_map.values()),
+                structured_candidates=list(built.structured_evidence_map.values()),
+                visual_candidates=list(built.visual_evidence_map.values()),
+                audio_candidates=list(built.audio_evidence_map.values()),
+                video_speech_candidates=list(built.video_speech_evidence_map.values()),
+                video_ocr_candidates=list(built.video_ocr_evidence_map.values()),
+                video_frame_candidates=list(built.video_frame_evidence_map.values()),
+            )
+            cm_report = self._verifier.verify(plan=decomp_plan, items=norm_items)
+            modalities_used = list(cm_report.modalities_covered)
+            verification_status = cm_report.status.value
+            cross_modal_conflict_count = len(cm_report.conflicts)
+            verification_report_dict = cm_report.to_dict()
+            is_cm_active = bool(
+                decomp_plan.is_cross_modal
+                or decomp_plan.requires_verification
+                or cross_modal_conflict_count > 0
+                or len(modalities_used) >= 2
+                or enable_multimodal_reasoning is True
+            )
+            if is_cm_active:
+                reasoning_mode = "cross_modal_verified"
+                if cm_report.status == VerificationStatus.INSUFFICIENT:
+                    abst = self._abstention.build_generation_abstention(
+                        reason_code=AbstentionReason.INSUFFICIENT_PROVIDER_EVIDENCE,
+                        detail=(
+                            cm_report.abstention_reason
+                            or "Insufficient cross-modal evidence for verification."
+                        ),
+                        limitations=[
+                            cm_report.abstention_reason or "INSUFFICIENT_CROSS_MODAL_EVIDENCE"
+                        ],
+                    )
+                    return RAGPipelineOutcome(
+                        status="ABSTAINED",
+                        answer=abst.answer,
+                        provider=requested_provider,
+                        generation_mode="abstention",
+                        model_identifier=(
+                            self._settings.gemini_model if requested_provider == "gemini" else None
+                        ),
+                        prompt_template_version=self._prompts.template_version,
+                        grounding_status=GroundingStatus.INSUFFICIENT_EVIDENCE.value,
+                        external_data_transmitted=False,
+                        transmission_status=initial_tx_status,
+                        provider_attempts_count=0,
+                        provider_retries_count=0,
+                        transmitted_evidence_count=0,
+                        token_estimation_method=built.token_estimation_method,
+                        privacy_decision=privacy_decision,
+                        fallback_reason=None,
+                        retrieved_candidate_count=int(search_res["total_candidates"]),
+                        selected_evidence_count=len(built.evidences),
+                        built_context=built,
+                        cited_evidence_ids=[],
+                        input_tokens=None,
+                        output_tokens=None,
+                        total_tokens=None,
+                        retrieval_latency_ms=retrieval_ms,
+                        generation_latency_ms=0.0,
+                        total_latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                        warnings=list(dict.fromkeys(warnings + abst.limitations)),
+                        abstention_reason=abst.reason_code.value,
+                        retrieval_mode=eff_retrieval_mode,
+                        routed_intent=routed_intent,
+                        routed_strategy=routed_strategy,
+                        routing_confidence=routing_confidence,
+                        routing_complexity=routing_complexity,
+                        routing_resource_degraded=routing_resource_degraded,
+                        routing_decision=routing_dict,
+                        reasoning_mode=reasoning_mode,
+                        verification_status=verification_status,
+                        cross_modal_conflict_count=cross_modal_conflict_count,
+                        modalities_used=modalities_used,
+                        verification_report=verification_report_dict,
+                    )
+                if requested_provider != "local":
+                    cm_note = self._synthesizer.build_external_verification_brief(cm_report)
+                    if cm_note:
+                        system_instructions = f"{system_instructions}\n\n{cm_note}"
 
         if progress_cb:
             progress_cb(
@@ -894,15 +1038,11 @@ class RAGEngine:
             ),
             allow_external_structured=send_structured_external,
             audio_evidences=(
-                active_audio_evidences
-                if (not provider.is_external or send_audio_external)
-                else []
+                active_audio_evidences if (not provider.is_external or send_audio_external) else []
             ),
             allow_external_audio_transcript=send_audio_external,
             video_frame_evidences=(
-                active_vframe_evidences
-                if (not provider.is_external or send_video_external)
-                else []
+                active_vframe_evidences if (not provider.is_external or send_video_external) else []
             ),
             video_speech_evidences=(
                 active_vspeech_evidences
@@ -910,9 +1050,7 @@ class RAGEngine:
                 else []
             ),
             video_ocr_evidences=(
-                active_vocr_evidences
-                if (not provider.is_external or send_video_external)
-                else []
+                active_vocr_evidences if (not provider.is_external or send_video_external) else []
             ),
             allow_external_video=send_video_external,
         )
@@ -997,6 +1135,36 @@ class RAGEngine:
         )
         _check_cancelled(cancel_event, "post_validation")
 
+        if (
+            cm_report is not None
+            and reasoning_mode == "cross_modal_verified"
+            and gen_resp.provider == "local"
+            and (
+                cm_report.status == VerificationStatus.CONFLICTING
+                or cm_report.status == VerificationStatus.CORROBORATED
+                or (
+                    decomp_plan is not None
+                    and (decomp_plan.requires_verification or decomp_plan.is_cross_modal)
+                )
+            )
+        ):
+            synth_payload = self._synthesizer.synthesize_local(
+                question=prepared.original_question,
+                report=cm_report,
+                base_payload=outcome_payload,
+            )
+            synth_grounding = self._grounding.validate(
+                payload=synth_payload,
+                evidence_map=built.combined_evidence_map,
+                knowledge_base_id=knowledge_base_id,
+            )
+            if synth_grounding.status != GroundingStatus.INVALID_CITATIONS:
+                outcome_payload = synth_payload
+                grounding_res = synth_grounding
+                cited_ids = self._citations.extract_and_validate_ids(
+                    synth_payload, built.combined_evidence_map
+                )
+
         (
             external_transmitted,
             final_tx_status,
@@ -1053,6 +1221,11 @@ class RAGEngine:
                 routing_complexity=routing_complexity,
                 routing_resource_degraded=routing_resource_degraded,
                 routing_decision=routing_dict,
+                reasoning_mode=reasoning_mode,
+                verification_status=verification_status,
+                cross_modal_conflict_count=cross_modal_conflict_count,
+                modalities_used=modalities_used,
+                verification_report=verification_report_dict,
             )
 
         combined_ev_map = built.combined_evidence_map
@@ -1065,9 +1238,7 @@ class RAGEngine:
             else 0
         )
         audio_tx_bytes = (
-            built.audio_payload_bytes
-            if (external_transmitted and send_audio_external)
-            else 0
+            built.audio_payload_bytes if (external_transmitted and send_audio_external) else 0
         )
         video_tx_bytes = (
             (built.video_text_payload_bytes + built.video_frame_payload_bytes)
@@ -1152,6 +1323,11 @@ class RAGEngine:
                 routing_complexity=routing_complexity,
                 routing_resource_degraded=routing_resource_degraded,
                 routing_decision=routing_dict,
+                reasoning_mode=reasoning_mode,
+                verification_status=verification_status,
+                cross_modal_conflict_count=cross_modal_conflict_count,
+                modalities_used=modalities_used,
+                verification_report=verification_report_dict,
             )
 
         if grounding_res.status in (
@@ -1222,6 +1398,11 @@ class RAGEngine:
                 routing_complexity=routing_complexity,
                 routing_resource_degraded=routing_resource_degraded,
                 routing_decision=routing_dict,
+                reasoning_mode=reasoning_mode,
+                verification_status=verification_status,
+                cross_modal_conflict_count=cross_modal_conflict_count,
+                modalities_used=modalities_used,
+                verification_report=verification_report_dict,
             )
 
         warnings.extend(grounding_res.warnings)
@@ -1275,6 +1456,11 @@ class RAGEngine:
             routing_complexity=routing_complexity,
             routing_resource_degraded=routing_resource_degraded,
             routing_decision=routing_dict,
+            reasoning_mode=reasoning_mode,
+            verification_status=verification_status,
+            cross_modal_conflict_count=cross_modal_conflict_count,
+            modalities_used=modalities_used,
+            verification_report=verification_report_dict,
         )
 
     def _validate_or_repair(
@@ -1420,6 +1606,13 @@ class RAGEngine:
                 "column",
                 "units",
                 "budget",
+                "csv",
+                "xlsx",
+                "tsv",
+                "spreadsheet",
+                "verify",
+                "supports",
+                "metric",
             }
             has_analytical_intent = bool(q_tokens & analytical_cues)
 

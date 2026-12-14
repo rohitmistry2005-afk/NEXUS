@@ -1,8 +1,8 @@
-# NEXUS Architecture (Phases 0–12)
+# NEXUS Architecture (Phases 0–13)
 
 ## Overview
 
-NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastAPI, synchronous SQLAlchemy 2.x + SQLite (WAL mode + enforced foreign keys + FTS5 lexical search + SQLite Knowledge Graph), Alembic migrations (`0016_knowledge_graph_schema`), and centralized hardware, storage, and privacy protection.
+NEXUS is a localhost-only (`127.0.0.1:8000`) **modular monolith** built on FastAPI, synchronous SQLAlchemy 2.x + SQLite (WAL mode + enforced foreign keys + FTS5 lexical search + SQLite Knowledge Graph), Alembic migrations (`0017_multimodal_reasoning_schema`), and centralized hardware, storage, and privacy protection.
 
 ```mermaid
 flowchart TD
@@ -14,9 +14,9 @@ flowchart TD
     Services --> Encoders["TextEncoder (MiniLM 384-d), ClipEncoder (CLIP ViT-B/32 512-d), Whisper (Tiny CPU)"]
     Encoders --> ModelMgr["ModelManager (Ref-counted Active Inference, Idle Heavy Switching, max_active_models=1)"]
     Services --> Qdrant["QdrantLocalVectorStore (nexus_text_v1 384-d & nexus_visual_v1 512-d)"]
-    DB[("SQLite WAL + FTS5 + KG (37 non-shadow tables)")] <--> Search["SearchService & GraphSearchService (Routing Auto, Dense, Lexical BM25, Hybrid RRF+Rerank, KG BFS, Visual, Multimodal, TableSearch, AudioSearch, VideoSearch)"]
+    DB[("SQLite WAL + FTS5 + KG (38 non-shadow tables)")] <--> Search["SearchService & GraphSearchService (Routing Auto, Dense, Lexical BM25, Hybrid RRF+Rerank, KG BFS, Visual, Multimodal, TableSearch, AudioSearch, VideoSearch)"]
     Qdrant <--> Search
-    Services --> RAG["RAGEngine (IntelligentQueryRouter -> QueryProcessor -> PrivacyGate -> AnalyticsEngine -> ContextBuilder -> GroundingValidator)"]
+    Services --> RAG["RAGEngine (IntelligentQueryRouter -> QueryDecomposer -> QueryProcessor -> PrivacyGate -> AnalyticsEngine -> CrossModalEvidenceVerifier -> ContextBuilder -> GroundingValidator)"]
     Search --> RAG
     RAG --> Local["LocalExtractiveProvider (extractive / visual_retrieval / structured_analysis)"]
     RAG -. "Dual Opt-in + Key" .-> Gemini["GeminiGenerationProvider (google-genai)"]
@@ -37,3 +37,4 @@ flowchart TD
 9. **Phase 10 (Hybrid Retrieval & Reranking)**: See [HYBRID_RETRIEVAL_ARCHITECTURE.md](HYBRID_RETRIEVAL_ARCHITECTURE.md) and [PHASE_10_HYBRID_RETRIEVAL_REPORT.md](PHASE_10_HYBRID_RETRIEVAL_REPORT.md) for persistent SQLite FTS5 BM25 indexing (`chunk_fts_v1`), `LexicalSearchService`, `reciprocal_rank_fusion`, CPU-only `LightweightReranker`, `ModalityAwareDeduplicator`, `HybridSearchService`, `LexicalReconciliationService`, and RAG `retrieval_mode` persistence.
 10. **Phase 11 (ML Query Classification & Intelligent Routing)**: See [ML_ROUTING_ARCHITECTURE.md](ML_ROUTING_ARCHITECTURE.md) and [PHASE_11_ML_ROUTING_REPORT.md](PHASE_11_ML_ROUTING_REPORT.md) for zero-neural `IntentClassifier` (`nexus-intent-clf-v1`), `QueryFeatureExtractor`, `ComplexityEstimator`, KB-inventory-aware and `ResourceGuard`-aware `IntelligentQueryRouter`, `POST /api/v1/routing/analyze`, and privacy-safe `routing_decisions` persistence.
 11. **Phase 12 (Knowledge Graph Engine)**: See [KNOWLEDGE_GRAPH_ARCHITECTURE.md](KNOWLEDGE_GRAPH_ARCHITECTURE.md) and [PHASE_12_KNOWLEDGE_GRAPH_REPORT.md](PHASE_12_KNOWLEDGE_GRAPH_REPORT.md) for zero-neural `EntityExtractor`/`RelationExtractor`, canonical SQLite persistence (`kg_entities`, `kg_entity_mentions`, `kg_relations`, `kg_relation_evidence`), bounded multi-hop BFS `GraphTraversalEngine`, `GraphSearchService`, `/api/v1/graph/*`, `GraphReconciliationService`, and graph-augmented multi-hop RAG.
+12. **Phase 13 (Multimodal Reasoning & Evidence Verification)**: See [MULTIMODAL_REASONING_ARCHITECTURE.md](MULTIMODAL_REASONING_ARCHITECTURE.md) and [PHASE_13_MULTIMODAL_REASONING_REPORT.md](PHASE_13_MULTIMODAL_REASONING_REPORT.md) for inventory-aware `QueryDecomposer`, entity/metric/temporal `CrossModalCorrelator`, exact `Decimal` `CrossModalEvidenceVerifier` (`CORROBORATED`, `CONFLICTING`, `INSUFFICIENT`), citation-grounded `MultimodalSynthesizer`, `POST /api/v1/reasoning/verify`, and `reasoning_verifications` telemetry persistence.

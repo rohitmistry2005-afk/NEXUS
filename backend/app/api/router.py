@@ -16,6 +16,7 @@ from backend.app.api.v1 import (
     health,
     jobs,
     knowledge,
+    reasoning,
     routing,
     search,
     sources,
@@ -47,3 +48,4 @@ api_v1_router.include_router(audio.router)
 api_v1_router.include_router(video.router)
 api_v1_router.include_router(routing.router)
 api_v1_router.include_router(graph.router)
+api_v1_router.include_router(reasoning.router)

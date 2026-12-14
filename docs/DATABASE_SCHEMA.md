@@ -76,3 +76,8 @@ erDiagram
 35. **`kg_entity_mentions`**: Chunk-level mention provenance (`id` PK, `knowledge_base_id`, `entity_id` FK CASCADE, `source_id` FK CASCADE, `chunk_id` FK CASCADE, `content_generation`, `modality`, `surface_form`, `char_start`, `char_end`, `confidence`, `metadata_json`, `created_at`).
 36. **`kg_relations`**: Directed typed relationships (`id` PK, `knowledge_base_id`, `source_entity_id` FK CASCADE, `target_entity_id` FK CASCADE, `relation_type`, `confidence`, `evidence_count`, `created_at`, `updated_at`, unique on `(knowledge_base_id, source_entity_id, target_entity_id, relation_type)`).
 37. **`kg_relation_evidence`**: Grounded edge provenance linking each `kg_relations` row back to active chunks (`id` PK, `knowledge_base_id`, `relation_id` FK CASCADE, `source_id` FK CASCADE, `chunk_id` FK CASCADE, `content_generation`, `modality`, `evidence_snippet`, `confidence`, `created_at`).
+
+## Phase 13 Multimodal Reasoning Schema (Migration `0017_multimodal_reasoning_schema`, `38` Non-Shadow Tables / `43` Total SQLite Tables)
+
+38. **`reasoning_verifications`**: Persists privacy-safe cross-modal verification summaries (`id` PK, `knowledge_base_id`, `generation_run_id`, `verification_status`, `corroborated_count`, `conflict_count`, `modalities_covered_json`, `missing_modalities_json`, `verification_confidence`, `verification_latency_ms`, `report_summary_json`, `created_at`).
+- Extends `generation_runs` with `reasoning_mode` (`server_default='standard'`), nullable `verification_status`, `cross_modal_conflict_count` (`server_default='0'`), and nullable `modalities_used_json`.

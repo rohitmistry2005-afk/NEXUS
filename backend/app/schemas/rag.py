@@ -105,6 +105,7 @@ class ChatRequest(BaseModel):
     include_video_evidence: bool = True
     allow_external_video_generation: bool = False
     include_graph_evidence: bool = True
+    enable_multimodal_reasoning: bool | None = None
     retrieval_mode: Literal["auto", "hybrid", "dense", "lexical"] | None = None
     top_k: int = Field(default=5, ge=1, le=50)
 
@@ -127,6 +128,11 @@ class ChatResponse(BaseModel):
     routing_complexity: str | None = None
     routing_resource_degraded: bool = False
     routing_decision: dict[str, Any] | None = None
+    reasoning_mode: str | None = None
+    verification_status: str | None = None
+    cross_modal_conflict_count: int = 0
+    modalities_used: list[str] = Field(default_factory=list)
+    verification_report: dict[str, Any] | None = None
     model: str | None = None
     citations: list[CitationSummaryResponse] = Field(default_factory=list)
     grounding_status: str
@@ -177,6 +183,10 @@ class GenerationRunResponse(BaseModel):
     routing_confidence: float | None = None
     routing_complexity: str | None = None
     routing_resource_degraded: bool = False
+    reasoning_mode: str | None = None
+    verification_status: str | None = None
+    cross_modal_conflict_count: int = 0
+    modalities_used: list[str] = Field(default_factory=list)
     prompt_template_version: str
     status: str
     retrieved_candidate_count: int

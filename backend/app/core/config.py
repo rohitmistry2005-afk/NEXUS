@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -314,6 +315,14 @@ class Settings(BaseSettings):
     kg_max_nodes_per_query: int = Field(default=50, ge=5, le=250)
     kg_max_edges_per_query: int = Field(default=100, ge=5, le=500)
     kg_max_relations_per_chunk: int = Field(default=25, ge=1, le=100)
+
+    # Phase 13 Multimodal Reasoning & Evidence Verification settings
+    multimodal_reasoning_enabled: bool = True
+    cross_modal_max_subqueries: int = Field(default=4, ge=1, le=8)
+    conflict_detection_enabled: bool = True
+    numerical_comparison_tolerance: Decimal = Field(
+        default=Decimal("0.0001"), ge=Decimal("0"), le=Decimal("1")
+    )
 
     def get_gemini_api_key(self) -> str | None:
         if self.gemini_api_key is None:

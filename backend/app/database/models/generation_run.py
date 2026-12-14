@@ -6,6 +6,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -61,6 +62,14 @@ class GenerationRun(Base):
     routing_complexity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     routing_resource_degraded: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    reasoning_mode: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    verification_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cross_modal_conflict_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    modalities_used_json: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
     )
     prompt_template_version: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING", index=True)

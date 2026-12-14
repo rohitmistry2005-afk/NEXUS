@@ -18,6 +18,7 @@ from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.job_service import JobService
 from backend.app.services.knowledge_service import KnowledgeService
 from backend.app.services.ocr_service import OcrService
+from backend.app.services.reasoning_service import ReasoningService
 from backend.app.services.search_service import SearchService
 from backend.app.services.source_service import SourceService
 from backend.app.services.structured_service import StructuredService
@@ -104,3 +105,7 @@ def get_query_router(request: Request) -> IntelligentQueryRouter:
 
 def get_graph_service(request: Request) -> GraphService:
     return request.app.state.container.graph_service
+
+
+def get_reasoning_service(request: Request) -> ReasoningService:
+    return request.app.state.container.reasoning_service

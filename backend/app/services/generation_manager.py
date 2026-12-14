@@ -28,6 +28,7 @@ from backend.app.database.models.citation import Citation
 from backend.app.database.models.embedding_model import SourceIndexState, VectorReference
 from backend.app.database.models.generation_run import GenerationRun
 from backend.app.database.models.knowledge_base import KnowledgeBase
+from backend.app.database.models.reasoning_verification import ReasoningVerificationRecord
 from backend.app.database.models.routing_decision import RoutingDecisionRecord
 from backend.app.database.models.source import Source
 from backend.app.database.models.structured_data import StructuredTable
@@ -111,6 +112,7 @@ class GenerationManager:
         include_video_evidence: bool = True,
         allow_external_video_generation: bool = False,
         include_graph_evidence: bool = True,
+        enable_multimodal_reasoning: bool | None = None,
         retrieval_mode: str | None = None,
         top_k: int | None = None,
         correlation_id: str | None = None,
@@ -285,6 +287,7 @@ class GenerationManager:
                 include_video_evidence=include_video_evidence,
                 allow_external_video_generation=allow_external_video_generation,
                 include_graph_evidence=include_graph_evidence,
+                enable_multimodal_reasoning=enable_multimodal_reasoning,
                 retrieval_mode=retrieval_mode,
                 top_k=top_k,
                 correlation_id=correlation_id,
@@ -397,6 +400,10 @@ class GenerationManager:
                 run_row.routing_confidence = outcome.routing_confidence
                 run_row.routing_complexity = outcome.routing_complexity
                 run_row.routing_resource_degraded = outcome.routing_resource_degraded
+                run_row.reasoning_mode = outcome.reasoning_mode
+                run_row.verification_status = outcome.verification_status
+                run_row.cross_modal_conflict_count = outcome.cross_modal_conflict_count
+                run_row.modalities_used_json = list(outcome.modalities_used)
                 run_row.status = outcome.status
                 run_row.retrieved_candidate_count = outcome.retrieved_candidate_count
                 run_row.selected_evidence_count = outcome.selected_evidence_count
@@ -481,6 +488,27 @@ class GenerationManager:
                             ),
                             routing_latency_ms=float(rd.get("routing_latency_ms") or 0.0),
                             feature_summary_json=safe_fb,
+                        )
+                    )
+
+                if outcome.verification_report:
+                    vr = outcome.verification_report
+                    session.add(
+                        ReasoningVerificationRecord(
+                            knowledge_base_id=knowledge_base_id,
+                            generation_run_id=run_id,
+                            verification_status=str(
+                                vr.get("status")
+                                or outcome.verification_status
+                                or "PARTIALLY_SUPPORTED"
+                            ),
+                            confidence=float(vr.get("confidence") or 0.0),
+                            corroborated_count=len(vr.get("corroborated_claims") or []),
+                            conflict_count=len(vr.get("conflicts") or []),
+                            link_count=len(vr.get("cross_modal_links") or []),
+                            modalities_covered_json=list(vr.get("modalities_covered") or []),
+                            subqueries_count=len(vr.get("sub_queries") or []),
+                            abstention_reason=vr.get("abstention_reason"),
                         )
                     )
 
@@ -587,6 +615,11 @@ class GenerationManager:
             "routing_complexity": outcome.routing_complexity,
             "routing_resource_degraded": outcome.routing_resource_degraded,
             "routing_decision": outcome.routing_decision,
+            "reasoning_mode": outcome.reasoning_mode,
+            "verification_status": outcome.verification_status,
+            "cross_modal_conflict_count": outcome.cross_modal_conflict_count,
+            "modalities_used": list(outcome.modalities_used),
+            "verification_report": outcome.verification_report,
             "model": outcome.model_identifier,
             "citations": persisted_citations,
             "grounding_status": outcome.grounding_status,
@@ -653,6 +686,13 @@ class GenerationManager:
                 getattr(run, "routing_resource_degraded", False)
             ),
             "routing_decision": None,
+            "reasoning_mode": getattr(run, "reasoning_mode", None),
+            "verification_status": getattr(run, "verification_status", None),
+            "cross_modal_conflict_count": int(
+                getattr(run, "cross_modal_conflict_count", 0)
+            ),
+            "modalities_used": list(getattr(run, "modalities_used_json", None) or []),
+            "verification_report": None,
             "model": run.model_identifier,
             "citations": [
                 {
@@ -1281,6 +1321,12 @@ class GenerationManager:
                 "routing_resource_degraded": bool(
                     getattr(run, "routing_resource_degraded", False)
                 ),
+                "reasoning_mode": getattr(run, "reasoning_mode", None),
+                "verification_status": getattr(run, "verification_status", None),
+                "cross_modal_conflict_count": int(
+                    getattr(run, "cross_modal_conflict_count", 0)
+                ),
+                "modalities_used": list(getattr(run, "modalities_used_json", None) or []),
                 "prompt_template_version": run.prompt_template_version,
                 "status": run.status,
                 "retrieved_candidate_count": run.retrieved_candidate_count,
