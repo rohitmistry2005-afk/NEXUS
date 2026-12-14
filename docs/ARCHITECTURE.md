@@ -1,4 +1,4 @@
-# NEXUS Architecture (Phases 0–16)
+# NEXUS Architecture (Phases 0–17)
 
 ## Overview
 
@@ -43,3 +43,4 @@ flowchart TD
 13. **Phase 14 (Experiments & Benchmarking Framework)**: See [EXPERIMENTS_AND_BENCHMARKING_ARCHITECTURE.md](EXPERIMENTS_AND_BENCHMARKING_ARCHITECTURE.md) and [PHASE_14_EXPERIMENTS_REPORT.md](PHASE_14_EXPERIMENTS_REPORT.md) for seed-locked 12-suite `ExperimentRunner` (including `FAILURE_RECOVERY`), `BaselineComparator`, `ExperimentReportGenerator`, `experiment_runs`/`experiment_metrics` persistence, `/api/v1/evaluation/*` REST endpoints, and `scripts/run_experiments.py` CLI.
 14. **Phase 15 (Frontend Workspace)**: See [FRONTEND_ARCHITECTURE.md](FRONTEND_ARCHITECTURE.md) and [PHASE_15_FRONTEND_REPORT.md](PHASE_15_FRONTEND_REPORT.md) for the React 18 + Vite 6 + TypeScript + Tailwind CSS UI, Noto Sans typography, typed `/api/v1` + SSE streaming consumer, 8 interactive views, privacy-default external generation controls, and `/api/v1/sources/{id}/media` playback streaming.
 15. **Phase 16 (Full-Stack Security & Testing)**: See [SECURITY_ARCHITECTURE.md](SECURITY_ARCHITECTURE.md) and [PHASE_16_SECURITY_AND_TESTING_REPORT.md](PHASE_16_SECURITY_AND_TESTING_REPORT.md) for constant-time SHA-256 `ApiKeyVerifier` (`reader`/`writer`/`admin`), dual-tier `SlidingWindowRateLimiter` (`429` + `Retry-After`), HTTP security headers, upload/filename hardening, persistent `security_audit_events` (`0019_security_hardening_schema`), `GET /api/v1/system/security-status`, frontend session token integration, and concurrent load verification (`60` requests / `0` lock errors).
+16. **Phase 17 (Deployment, Operations & Release Packaging)**: See [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md), [BACKUP_AND_RECOVERY.md](BACKUP_AND_RECOVERY.md), [PRODUCTION_READINESS_ASSESSMENT.md](PRODUCTION_READINESS_ASSESSMENT.md), and [PHASE_17_DEPLOYMENT_REPORT.md](PHASE_17_DEPLOYMENT_REPORT.md) for multi-stage Docker + Nginx SSE proxy (`docker-compose.yml`), Windows production launcher (`scripts/run_prod.ps1`), and online checksummed SQLite + Qdrant backup/restore automation (`scripts/backup_nexus.py`, `scripts/restore_nexus.py`).

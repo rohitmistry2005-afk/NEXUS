@@ -1,0 +1,59 @@
+services:
+  nexus-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: nexus-backend
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      NEXUS_ENV: production
+      NEXUS_HOST: 0.0.0.0
+      NEXUS_PORT: 8000
+      NEXUS_ALLOW_MODEL_DOWNLOADS: "false"
+      NEXUS_ALLOW_EXTERNAL_GENERATION: "false"
+      NEXUS_ALLOW_EXTERNAL_VISUAL_GENERATION: "false"
+      NEXUS_ALLOW_EXTERNAL_STRUCTURED_GENERATION: "false"
+      NEXUS_ALLOW_EXTERNAL_AUDIO_TRANSCRIPT_GENERATION: "false"
+      NEXUS_ALLOW_EXTERNAL_VIDEO_GENERATION: "false"
+      NEXUS_MAX_ACTIVE_MODELS: "1"
+      NEXUS_MAX_HEAVY_WORKERS: "1"
+      NEXUS_EMBEDDING_TORCH_NUM_THREADS: "4"
+      NEXUS_RATE_LIMIT_ENABLED: "true"
+      NEXUS_SECURITY_HEADERS_ENABLED: "true"
+      NEXUS_CORS_ORIGINS: '["http://127.0.0.1:8080","http://localhost:8080"]'
+    volumes:
+      - nexus_storage:/app/storage
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 4G
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  nexus-frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: nexus-frontend
+    depends_on:
+      nexus-backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+    restart: unless-stopped
+
+volumes:
+  nexus_storage:
+    driver: local

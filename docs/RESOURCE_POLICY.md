@@ -1,4 +1,4 @@
-# NEXUS Resource Protection Policy (Phases 0–9)
+# NEXUS Resource Protection Policy (Phases 0–17)
 
 ## Enforced Hardware & Storage Thresholds
 
@@ -30,4 +30,5 @@
 
 - Summing RSS across parent and child processes on Windows may double-count shared DLLs/Python runtime binaries.
 - Application-level safeguards govern NEXUS processes only and cannot restrain external OS software.
-- **Phase 8–9 Media & Video Bounds**: Project storage footprint after Phase 9 implementation and verification is `2.0719 GB` (`2,224,654,168` B) vs the `3.0 GB` budget (`10.0 GB` max ceiling). Audio streams incrementally (`30 s` / `2 s` overlap, `max_audio_duration_seconds=1800`, `max_audio_upload_mb=50`); video enforces `max_video_upload_mb=100`, `max_video_duration_seconds=900`, `max_video_width=1920`, `max_video_height=1080`, `max_video_fps=60.0`, `video_decode_timeout_seconds=180.0`, `video_max_retained_frames=120`, `video_target_sampling_interval_seconds=5.0`, `video_max_ocr_frames=60`, `video_duplicate_hamming_threshold=4`, `video_external_max_payload_bytes=32768`, and `max_active_models=1` (`benchmark_video.py` RSS: `679.62 MB` Whisper / `1087.93 MB` CLIP / `590.55 MB` MiniLM with automatic unloading).
+- **Phase 8–9 Media & Video Bounds**: Audio streams incrementally (`30 s` / `2 s` overlap, `max_audio_duration_seconds=1800`, `max_audio_upload_mb=50`); video enforces `max_video_upload_mb=100`, `max_video_duration_seconds=900`, `max_video_width=1920`, `max_video_height=1080`, `max_video_fps=60.0`, `video_decode_timeout_seconds=180.0`, `video_max_retained_frames=120`, `video_target_sampling_interval_seconds=5.0`, `video_max_ocr_frames=60`, `video_duplicate_hamming_threshold=4`, `video_external_max_payload_bytes=32768`, and `max_active_models=1` (`benchmark_video.py` RSS: `679.62 MB` Whisper / `1087.93 MB` CLIP / `590.55 MB` MiniLM with automatic unloading).
+- **Phase 15–17 Final Storage & Resource Footprint**: Total project workspace footprint (including `.venv`, pinned MiniLM/CLIP/Whisper models, `frontend/node_modules`, and built `frontend/dist`) remains well within the `3.0 GB` cumulative ceiling (`< 2.40 GB` decimal / `~2.21 GiB` binary) with `max_active_models=1`, `max_heavy_workers=1`, and `4` CPU inference threads enforced across all phases.
